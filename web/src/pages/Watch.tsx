@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { getChannelVideos, getForYou, getRating, getVideo, getVideos, rate, type Video } from '../api';
 import { loadSettings, saveSettings } from '../config';
@@ -28,6 +28,8 @@ type Mode = 'player' | 'details';
 
 /** After a video starts, how long the player keeps applying your subtitle choice (YouTube loads them late). */
 export const SUBTITLE_ENFORCE_MS = 5000;
+/** Phone: a second tap within this time is a double-tap (jump 10 seconds). */
+export const DOUBLE_TAP_MS = 300;
 
 type Track = { languageCode?: string };
 const tracksOf = (p: any): Track[] => {
@@ -203,10 +205,11 @@ export function Watch() {
             : startPoint(id)
               ? { start: Math.floor(startPoint(id)!.pos) }
               : {}),
-          // TV: our own remote-friendly controls. Phone: YouTube's normal tap controls.
-          controls: isTouch ? 1 : 0,
-          disablekb: isTouch ? 0 : 1,
-          fs: isTouch ? 1 : 0,
+          // No YouTube controls on top of the video. TV: the remote drives our own.
+          // Phone: tap to play/pause, double-tap a side to jump 10 seconds (see onPlayerTap).
+          controls: 0,
+          disablekb: 1,
+          fs: 0,
           rel: 0,
           iv_load_policy: 3,
           ...(loadSettings().subtitles ? { cc_load_policy: 1 } : {}),
@@ -438,11 +441,35 @@ export function Watch() {
     rate(id, nextR).catch(() => setRating(rating));
   };
 
+  // Phone: the video has no controls on it. One tap plays/pauses; a quick second tap on the
+  // left or right half jumps 10 seconds back or forward instead (like YouTube's double-tap).
+  const lastTap = useRef({ at: 0, timer: 0 });
+  const onPlayerTap = (e: MouseEvent<HTMLDivElement>) => {
+    const p = player.current;
+    if (!isTouch || !p?.getPlayerState) return;
+    const now = Date.now();
+    const t = lastTap.current;
+    if (now - t.at < DOUBLE_TAP_MS) {
+      window.clearTimeout(t.timer);
+      t.at = 0;
+      const r = e.currentTarget.getBoundingClientRect();
+      const back = e.clientX - r.left < r.width / 2;
+      p.seekTo(Math.max(0, (p.getCurrentTime?.() || 0) + (back ? -10 : 10)), true);
+      flash(back ? '« 10 seconds' : '10 seconds »');
+      return;
+    }
+    t.at = now;
+    t.timer = window.setTimeout(() => {
+      t.at = 0;
+      p.getPlayerState() === 1 ? p.pauseVideo() : p.playVideo();
+    }, DOUBLE_TAP_MS);
+  };
+
   const pct = time.dur ? (time.cur / time.dur) * 100 : 0;
 
   return (
     <div className={`watch${isTouch ? ' web' : ''}`}>
-      <div className="player" ref={holder} />
+      <div className="player" ref={holder} onClick={onPlayerTap} />
       {notice && (
         <div className="skip-notice" role="status">
           {notice}
