@@ -98,7 +98,8 @@ export function Watch() {
   const [ready, setReady] = useState(false);
   const [video, setVideo] = useState<Video>();
   const [mode, setMode] = useState<Mode>('player');
-  const [osd, setOsd] = useState(true);
+  // TV on-screen controls: hidden until you press a button on the remote (or the video is paused).
+  const [osd, setOsd] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState({ cur: 0, dur: 0 });
   const [error, setError] = useState<number | null>(null);
@@ -237,7 +238,7 @@ export function Watch() {
             if (e.data === 0) {
               if (!(loadSettings().autoplayNext && goNextRef.current())) setMode('details');
             }
-            if (e.data !== 1) setOsd(true);
+            if (e.data === 2) setOsd(true); // paused: show where you are
           },
           onError: (e: any) => setError(e.data),
         },
@@ -272,7 +273,7 @@ export function Watch() {
     setError(null);
     setMode('player');
     setRating('none');
-    showOsd();
+    setOsd(false); // opening a video: just the video, no controls on top
     if (ready) {
       const r = startAt !== undefined ? { pos: startAt } : startPoint(id);
       player.current?.loadVideoById(r ? { videoId: id, startSeconds: Math.floor(r.pos) } : id);
@@ -448,7 +449,7 @@ export function Watch() {
         </div>
       )}
 
-      {!isTouch && mode === 'player' && !error && (osd || !playing) && (
+      {!isTouch && mode === 'player' && !error && osd && (
         <div className="osd">
           <div className="osd-top">
             <div className="osd-title">{video?.title}</div>

@@ -39,12 +39,18 @@ const key = (k: string) => act(() => void fireEvent.keyDown(document, { key: k }
 describe('player on a TV', () => {
   it('runs in remote-control mode', () => expect(isTouch).toBe(false));
 
-  it('hides YouTube controls (the remote drives our own) and shows hints', async () => {
+  it('hides YouTube controls; ours stay hidden on open and appear when you press a button', async () => {
     const players = installFakePlayer();
     openPlayer();
     await waitFor(() => expect(players).toHaveLength(1));
     expect(players[0].opts.playerVars.controls).toBe(0);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50)); // the video's details have loaded
+    });
+    expect(document.querySelector('.osd')).toBeNull();
+    key('ArrowUp');
     expect(await screen.findByText(/OK play\/pause/)).toBeTruthy();
+    expect(screen.getByText('Big tournament – round 5')).toBeTruthy();
     expect(screen.queryByText('← Back')).toBeNull();
   });
 
@@ -121,7 +127,8 @@ describe('player on a TV', () => {
     const players = installFakePlayer();
     const view = openPlayer();
     await waitFor(() => expect(players).toHaveLength(1));
-    await screen.findByText(/OK play\/pause/); // video details loaded
+    key('ArrowUp'); // show the controls, which carry the title
+    await screen.findByText('Big tournament – round 5'); // video details loaded
     await act(async () => {
       await vi.advanceTimersByTimeAsync(20_000);
     });
