@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { getChannelVideos, getForYou, getRating, getVideo, getVideos, rate, type Video } from '../api';
 import { loadSettings, saveSettings } from '../config';
@@ -28,8 +28,6 @@ type Mode = 'player' | 'details';
 
 /** After a video starts, how long the player keeps applying your subtitle choice (YouTube loads them late). */
 export const SUBTITLE_ENFORCE_MS = 5000;
-/** Phone: a second tap within this time is a double-tap (jump 10 seconds). */
-export const DOUBLE_TAP_MS = 300;
 
 type Track = { languageCode?: string };
 const tracksOf = (p: any): Track[] => {
@@ -186,66 +184,77 @@ export function Watch() {
   const goNextRef = useRef(goNext);
   goNextRef.current = goNext;
 
+  const idRef = useRef(id);
+  idRef.current = id;
+  /** Phone: YouTube's controls are on (after your first tap). */
+  const [ytControls, setYtControls] = useState(false);
+
+  /**
+   * Make the YouTube player. It opens without controls on top (TV: the remote drives our own).
+   * Phone: your first tap remakes it with YouTube's normal controls, at the same spot (see onPlayerTap).
+   */
+  const makePlayer = (videoId: string, start: number | undefined, controls: boolean) => {
+    if (!holder.current) return;
+    const el = document.createElement('div');
+    holder.current.appendChild(el);
+    player.current = new window.YT.Player(el, {
+      videoId,
+      width: '100%',
+      height: '100%',
+      playerVars: {
+        autoplay: 1,
+        ...(start !== undefined ? { start: Math.floor(start) } : {}),
+        controls: controls ? 1 : 0,
+        disablekb: controls ? 0 : 1,
+        fs: controls ? 1 : 0,
+        rel: 0,
+        iv_load_policy: 3,
+        ...(loadSettings().subtitles ? { cc_load_policy: 1 } : {}),
+        cc_lang_pref: loadSettings().subtitleLang,
+        playsinline: 1,
+        modestbranding: 1,
+        origin: window.location.origin,
+      },
+      events: {
+        onReady: (e: any) => {
+          setReady(true);
+          subsRef.current.applySubs();
+          if (controls && start) e.target.seekTo(start, true); // the exact spot, not just the whole second
+          e.target.playVideo();
+        },
+        // Subtitles load late (and YouTube may bring back ones a list preview turned on): apply your choice.
+        onApiChange: () => subsRef.current.enforcingSubs() && subsRef.current.applySubs(),
+        onStateChange: (e: any) => {
+          if (e.data === 1 && subsUntil.current === 0) {
+            subsUntil.current = Date.now() + SUBTITLE_ENFORCE_MS;
+            subsRef.current.applySubs();
+          }
+          // A sponsor skip seeks, which briefly buffers: don't flash the play button and timeline.
+          if (Date.now() < silentUntil.current && e.data !== 0) {
+            if (e.data === 1) silentUntil.current = 0;
+            return;
+          }
+          setPlaying(e.data === 1);
+          if (e.data === 1) setError(null);
+          if (e.data === 0) {
+            if (!(loadSettings().autoplayNext && goNextRef.current())) setMode('details');
+          }
+          if (e.data === 2) setOsd(true); // paused: show where you are
+        },
+        onError: (e: any) => setError(e.data),
+      },
+    });
+  };
+  const makePlayerRef = useRef(makePlayer);
+  makePlayerRef.current = makePlayer;
+
   // Create the player once.
   useEffect(() => {
     let destroyed = false;
     loadYTApi().then(() => {
-      if (destroyed || !holder.current) return;
-      const el = document.createElement('div');
-      holder.current.appendChild(el);
-      player.current = new window.YT.Player(el, {
-        videoId: id,
-        width: '100%',
-        height: '100%',
-        playerVars: {
-          autoplay: 1,
-          // Pick up where you left off (like YouTube).
-          ...(startAt !== undefined
-            ? { start: Math.floor(startAt) }
-            : startPoint(id)
-              ? { start: Math.floor(startPoint(id)!.pos) }
-              : {}),
-          // No YouTube controls on top of the video. TV: the remote drives our own.
-          // Phone: tap to play/pause, double-tap a side to jump 10 seconds (see onPlayerTap).
-          controls: 0,
-          disablekb: 1,
-          fs: 0,
-          rel: 0,
-          iv_load_policy: 3,
-          ...(loadSettings().subtitles ? { cc_load_policy: 1 } : {}),
-          cc_lang_pref: loadSettings().subtitleLang,
-          playsinline: 1,
-          modestbranding: 1,
-          origin: window.location.origin,
-        },
-        events: {
-          onReady: (e: any) => {
-            setReady(true);
-            subsRef.current.applySubs();
-            e.target.playVideo();
-          },
-          // Subtitles load late (and YouTube may bring back ones a list preview turned on): apply your choice.
-          onApiChange: () => subsRef.current.enforcingSubs() && subsRef.current.applySubs(),
-          onStateChange: (e: any) => {
-            if (e.data === 1 && subsUntil.current === 0) {
-              subsUntil.current = Date.now() + SUBTITLE_ENFORCE_MS;
-              subsRef.current.applySubs();
-            }
-            // A sponsor skip seeks, which briefly buffers: don't flash the play button and timeline.
-            if (Date.now() < silentUntil.current && e.data !== 0) {
-              if (e.data === 1) silentUntil.current = 0;
-              return;
-            }
-            setPlaying(e.data === 1);
-            if (e.data === 1) setError(null);
-            if (e.data === 0) {
-              if (!(loadSettings().autoplayNext && goNextRef.current())) setMode('details');
-            }
-            if (e.data === 2) setOsd(true); // paused: show where you are
-          },
-          onError: (e: any) => setError(e.data),
-        },
-      });
+      if (destroyed) return;
+      // Pick up where you left off (like YouTube).
+      makePlayerRef.current(id, startAt !== undefined ? startAt : startPoint(id)?.pos, false);
     });
     return () => {
       destroyed = true;
@@ -441,35 +450,28 @@ export function Watch() {
     rate(id, nextR).catch(() => setRating(rating));
   };
 
-  // Phone: the video has no controls on it. One tap plays/pauses; a quick second tap on the
-  // left or right half jumps 10 seconds back or forward instead (like YouTube's double-tap).
-  const lastTap = useRef({ at: 0, timer: 0 });
-  const onPlayerTap = (e: MouseEvent<HTMLDivElement>) => {
+  // Phone: the video opens without YouTube's controls on top. Your first tap brings them in
+  // (fullscreen, timeline, CC…) by remaking the player at the same spot; after that, YouTube's own.
+  const onPlayerTap = () => {
     const p = player.current;
-    if (!isTouch || !p?.getPlayerState) return;
-    const now = Date.now();
-    const t = lastTap.current;
-    if (now - t.at < DOUBLE_TAP_MS) {
-      window.clearTimeout(t.timer);
-      t.at = 0;
-      const r = e.currentTarget.getBoundingClientRect();
-      const back = e.clientX - r.left < r.width / 2;
-      p.seekTo(Math.max(0, (p.getCurrentTime?.() || 0) + (back ? -10 : 10)), true);
-      flash(back ? '« 10 seconds' : '10 seconds »');
-      return;
+    if (!isTouch || ytControls || !p?.getPlayerState) return;
+    const pos = p.getCurrentTime?.() || 0;
+    setYtControls(true);
+    try {
+      p.destroy();
+    } catch {
+      /* ignore */
     }
-    t.at = now;
-    t.timer = window.setTimeout(() => {
-      t.at = 0;
-      p.getPlayerState() === 1 ? p.pauseVideo() : p.playVideo();
-    }, DOUBLE_TAP_MS);
+    if (holder.current) holder.current.innerHTML = '';
+    player.current = null;
+    makePlayer(idRef.current, pos, true);
   };
 
   const pct = time.dur ? (time.cur / time.dur) * 100 : 0;
 
   return (
     <div className={`watch${isTouch ? ' web' : ''}`}>
-      <div className="player" ref={holder} onClick={onPlayerTap} />
+      <div className={`player${ytControls ? ' yt-controls' : ''}`} ref={holder} onClick={onPlayerTap} />
       {notice && (
         <div className="skip-notice" role="status">
           {notice}

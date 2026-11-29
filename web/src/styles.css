@@ -251,8 +251,9 @@ html.touch .card:active { opacity: .7; }
 @media (orientation: landscape) and (max-height: 520px) {
   .watch.web .player { width: min(calc(100% - var(--safe-left) - var(--safe-right)), calc((100vh - var(--safe-top)) * 16 / 9)); }
 }
-/* Taps go to our handler on .player (play/pause, double-tap to seek), not to YouTube. */
+/* The first tap goes to us (it brings in YouTube's controls); after that, taps go to YouTube. */
 .watch.web .player iframe { pointer-events: none; }
+.watch.web .player.yt-controls iframe { pointer-events: auto; }
 .watch.web .player-error { position: relative; inset: auto; padding: 2rem 1.4rem; font-size: 1.5rem; background: var(--panel); }
 .watch.web .details { position: static; background: none; overflow: visible; }
 .watch.web .details-inner { padding: 1.4rem calc(1.2rem + var(--safe-right)) calc(4rem + var(--safe-bottom)) calc(1.2rem + var(--safe-left)); }

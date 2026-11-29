@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadSettings } from '../src/config';
 import { Home } from '../src/pages/Home';
-import { DOUBLE_TAP_MS, SUBTITLE_ENFORCE_MS, Watch } from '../src/pages/Watch';
+import { SUBTITLE_ENFORCE_MS, Watch } from '../src/pages/Watch';
 import { isTouch } from '../src/tv';
 import { installFakePlayer, liveRoutes } from './screens-fixtures';
 import { mockYouTube, signIn } from './youtube-mock';
@@ -30,7 +30,7 @@ describe('on a phone', () => {
     expect(screen.queryByText(/Exciting finish/)).toBeNull();
   });
 
-  it('shows no controls on the video: a tap plays/pauses, a double-tap on a side jumps 10 seconds', async () => {
+  it("opens without YouTube's controls; the first tap brings them all in (fullscreen, timeline) at the same spot", async () => {
     mockYouTube(liveRoutes(), { '/api/picks': () => ({ picks: [] }) });
     const players = installFakePlayer();
     render(
@@ -42,30 +42,19 @@ describe('on a phone', () => {
     );
     await waitFor(() => expect(players).toHaveLength(1));
     expect(players[0].opts.playerVars.controls).toBe(0);
-    expect(players[0].opts.playerVars.fs).toBe(0);
     expect(document.querySelector('.osd')).toBeNull();
-    const p = players[0];
+    act(() => players[0].emit(1));
+    players[0].time = 123.4;
     const box = document.querySelector('.player') as HTMLElement;
-    box.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 225, right: 400, bottom: 225, x: 0, y: 0, toJSON() {} });
-    act(() => p.emit(1));
-    p.calls.length = 0;
-    // One tap: pause (after the double-tap window)
-    fireEvent.click(box, { clientX: 200 });
-    await waitFor(() => expect(p.calls).toContain('pause'), { timeout: DOUBLE_TAP_MS + 500 });
-    await act(() => new Promise((r) => setTimeout(r, DOUBLE_TAP_MS + 50)));
-    // Double-tap on the right: forward 10 seconds, no play/pause
-    p.time = 100;
-    p.calls.length = 0;
-    fireEvent.click(box, { clientX: 350 });
-    fireEvent.click(box, { clientX: 350 });
-    await act(() => new Promise((r) => setTimeout(r, DOUBLE_TAP_MS + 50)));
-    expect(p.calls).toEqual(['seek:110']);
-    // Double-tap on the left: back 10 seconds
-    p.calls.length = 0;
-    fireEvent.click(box, { clientX: 50 });
-    fireEvent.click(box, { clientX: 50 });
-    await act(() => new Promise((r) => setTimeout(r, DOUBLE_TAP_MS + 50)));
-    expect(p.calls).toEqual(['seek:100']);
+    act(() => void fireEvent.click(box));
+    expect(players).toHaveLength(2);
+    expect(players[1].opts.videoId).toBe('live1');
+    expect(players[1].opts.playerVars).toMatchObject({ controls: 1, fs: 1, start: 123 });
+    act(() => players[1].opts.events.onReady({ target: players[1] }));
+    expect(players[1].calls).toEqual(expect.arrayContaining(['seek:123.4', 'play']));
+    expect(box.className).toContain('yt-controls'); // from now on, taps go to YouTube
+    act(() => void fireEvent.click(box));
+    expect(players).toHaveLength(2);
     delete (window as any).YT;
   });
 
