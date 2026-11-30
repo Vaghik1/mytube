@@ -65,6 +65,21 @@ describe('player on a TV', () => {
     expect(players[0].calls).toEqual(expect.arrayContaining(['pause', 'play', 'seek:110', 'seek:100']));
   });
 
+  it('on a computer, clicking the video pauses and plays it, even with the controls showing', async () => {
+    const players = installFakePlayer();
+    openPlayer();
+    await waitFor(() => expect(players).toHaveLength(1));
+    const click = () => act(() => void fireEvent.click(screen.getByTestId('player-click')));
+    act(() => players[0].emit(1)); // playing
+    click();
+    expect(players[0].calls).toContain('pause');
+    act(() => players[0].emit(2)); // paused: the controls show on top
+    expect(document.querySelector('.osd')).toBeTruthy();
+    const plays = players[0].calls.filter((c: string) => c === 'play').length;
+    click();
+    expect(players[0].calls.filter((c: string) => c === 'play').length).toBe(plays + 1);
+  });
+
   it('▼ opens details; Back closes them; Back again leaves the player', async () => {
     const players = installFakePlayer();
     openPlayer();

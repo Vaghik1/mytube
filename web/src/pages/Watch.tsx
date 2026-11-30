@@ -443,6 +443,25 @@ export function Watch() {
   return (
     <div className={`watch${isTouch ? ' web' : ''}`}>
       <div className="player" ref={holder} />
+      {!isTouch && mode === 'player' && !error && (
+        // Computer browser with a mouse: the TV player ignores clicks, so a click here plays/pauses
+        // (like YouTube) and a double-click goes full screen.
+        <div
+          className="player-click"
+          data-testid="player-click"
+          onClick={() => {
+            const p = player.current;
+            if (!p?.getPlayerState) return;
+            silentUntil.current = 0;
+            p.getPlayerState() === 1 ? p.pauseVideo() : p.playVideo();
+            showOsd();
+          }}
+          onDoubleClick={() => {
+            if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+            else document.documentElement.requestFullscreen?.().catch(() => {});
+          }}
+        />
+      )}
       {notice && (
         <div className="skip-notice" role="status">
           {notice}
@@ -465,7 +484,7 @@ export function Watch() {
             </div>
             {subtitles && <div className="osd-cc">CC</div>}
           </div>
-          <div className="osd-hint">OK play/pause • ◀ ▶ 10s • ▼ more &amp; subtitles</div>
+          <div className="osd-hint">OK play/pause (or click) • ◀ ▶ 10s • ▼ more &amp; subtitles</div>
         </div>
       )}
 
