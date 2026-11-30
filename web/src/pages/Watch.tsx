@@ -183,6 +183,13 @@ export function Watch() {
   };
   const goNextRef = useRef(goNext);
   goNextRef.current = goNext;
+  /** The video ended: back to the list you opened it from (Home if you came straight here). */
+  const backToList = () => {
+    if (((window.history.state as { idx?: number } | null)?.idx ?? 0) > 0) nav(-1);
+    else nav('/', { replace: true });
+  };
+  const backToListRef = useRef(backToList);
+  backToListRef.current = backToList;
 
   // Create the player once.
   useEffect(() => {
@@ -236,7 +243,7 @@ export function Watch() {
             setPlaying(e.data === 1);
             if (e.data === 1) setError(null);
             if (e.data === 0) {
-              if (!(loadSettings().autoplayNext && goNextRef.current())) setMode('details');
+              if (!(loadSettings().autoplayNext && goNextRef.current())) backToListRef.current();
             }
             if (e.data === 2) setOsd(true); // paused: show where you are
           },

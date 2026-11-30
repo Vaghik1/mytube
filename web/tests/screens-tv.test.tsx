@@ -8,7 +8,7 @@ vi.hoisted(() => {
   delete (window as any).ontouchstart;
 });
 
-import { loadSettings } from '../src/config';
+import { loadSettings, saveSettings } from '../src/config';
 import { Watch } from '../src/pages/Watch';
 import { handleBack, initTV, isTouch } from '../src/tv';
 import { installFakePlayer, liveRoutes } from './screens-fixtures';
@@ -78,6 +78,39 @@ describe('player on a TV', () => {
     const plays = players[0].calls.filter((c: string) => c === 'play').length;
     click();
     expect(players[0].calls.filter((c: string) => c === 'play').length).toBe(plays + 1);
+  });
+
+  it('when a video ends it goes back to the list, without playing another one', async () => {
+    const players = installFakePlayer();
+    render(
+      <MemoryRouter initialEntries={['/', '/watch/live1']} initialIndex={1}>
+        <Routes>
+          <Route path="/" element={<div>The list</div>} />
+          <Route path="/watch/:id" element={<Watch />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(players).toHaveLength(1));
+    act(() => players[0].emit(1));
+    act(() => players[0].emit(0)); // ended
+    expect(await screen.findByText('The list')).toBeTruthy();
+    expect(players[0].calls.some((c: string) => c.startsWith('load:'))).toBe(false);
+  });
+
+  it('with Autoplay next turned on in Settings, the next video in the list plays', async () => {
+    saveSettings({ ...loadSettings(), autoplayNext: true });
+    const players = installFakePlayer();
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/watch/live1', state: { queue: { ids: ['live1', 'v2'], index: 0 } } }]}>
+        <Routes>
+          <Route path="/watch/:id" element={<Watch />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(players).toHaveLength(1));
+    act(() => players[0].emit(1));
+    act(() => players[0].emit(0));
+    await waitFor(() => expect(players[0].calls).toContain('load:v2'));
   });
 
   it('▼ opens details; Back closes them; Back again leaves the player', async () => {

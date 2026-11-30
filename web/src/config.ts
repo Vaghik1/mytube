@@ -15,7 +15,7 @@ export type Settings = {
   blockedKeywords: string[];
   /** How many of your subscriptions are checked for new uploads (each costs 1 API unit). */
   feedChannelLimit: number;
-  /** Play the next video in the list automatically when one ends. */
+  /** Play the next video in the list automatically when one ends (off: go back to the list). */
   autoplayNext: boolean;
   /** Jump over sponsor reads, self-promotion and "like & subscribe" reminders (SponsorBlock). */
   skipSponsors: boolean;
@@ -40,7 +40,7 @@ export const defaultSettings: Settings = {
   blockedChannels: [],
   blockedKeywords: [],
   feedChannelLimit: 50,
-  autoplayNext: true,
+  autoplayNext: false,
   previewOnBrowse: true,
   skipSponsors: true,
   betterTitles: true,
@@ -60,10 +60,16 @@ export const REGIONS: [string, string][] = [
 ];
 
 const KEY = 'mytube.settings';
+/**
+ * Bumped when a default changes in a way saved settings should pick up.
+ * 2: autoplay next became off by default (older saves stored it on without anyone choosing it).
+ */
+const SETTINGS_VERSION = 2;
 
 export function loadSettings(): Settings {
   try {
-    const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
+    const { v = 1, ...saved } = JSON.parse(localStorage.getItem(KEY) || '{}');
+    if (v < 2) delete saved.autoplayNext;
     return { ...defaultSettings, ...saved };
   } catch {
     return { ...defaultSettings };
@@ -71,7 +77,7 @@ export function loadSettings(): Settings {
 }
 
 export function saveSettings(s: Settings) {
-  localStorage.setItem(KEY, JSON.stringify(s));
+  localStorage.setItem(KEY, JSON.stringify({ ...s, v: SETTINGS_VERSION }));
 }
 
 // ─────────────────────────────────────────────────────────────

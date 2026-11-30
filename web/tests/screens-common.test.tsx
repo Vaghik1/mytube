@@ -130,8 +130,8 @@ describe('Settings', () => {
     fireEvent.click(screen.getByText(/Hide Shorts: Off/));
     expect(loadSettings().hideShorts).toBe(true);
     expect(screen.getByText(/Hide Shorts: On/)).toBeTruthy();
-    fireEvent.click(screen.getByText(/Autoplay next: On/));
-    expect(loadSettings().autoplayNext).toBe(false);
+    fireEvent.click(screen.getByText(/Autoplay next: Off/));
+    expect(loadSettings().autoplayNext).toBe(true);
   });
 
   it("shows what ChatGPT set and can reset it", async () => {
