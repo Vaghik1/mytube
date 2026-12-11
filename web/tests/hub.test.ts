@@ -402,6 +402,28 @@ describe('Claude sends picks too', () => {
     expect((await status()).by.Claude.lastSeenAt).toBeTruthy();
   });
 
+  it("Claude can have its own key; its picks are Claude's without ?as=claude, and ChatGPT's key still works", async () => {
+    const CLAUDE_KEY = 'c'.repeat(40);
+    vi.stubEnv('MYTUBE_CLAUDE_KEY', CLAUDE_KEY);
+    const viaClaudeKey = await hub.POST(
+      new Request(`https://mytube.test/api/hub?r=mcp&key=${CLAUDE_KEY}`, {
+        method: 'POST',
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'recommend_videos', arguments: { items: [{ url: 'bbbbbbbbbbb' }] } } }),
+      }),
+    );
+    expect(viaClaudeKey.status).toBe(200);
+    await tool('recommend_videos', { items: [{ url: 'aaaaaaaaaaa' }] });
+    const a = await status();
+    expect(a.by.Claude.week.sent).toBe(1);
+    expect(a.by.ChatGPT.week.sent).toBe(1);
+    expect((await rpc('tools/list', undefined, 'x'.repeat(40))).status).toBe(401);
+  });
+
+  it('a short Claude key is ignored', async () => {
+    vi.stubEnv('MYTUBE_CLAUDE_KEY', 'short');
+    expect((await rpc('tools/list', undefined, 'short')).status).toBe(401);
+  });
+
   it('keeps the check-ins ChatGPT made before Claude could send picks', async () => {
     const { put } = await import('@vercel/blob');
     await tool('get_viewer_profile', {});

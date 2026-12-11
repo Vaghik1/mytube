@@ -1,11 +1,13 @@
 // MyTube assistant hub: lets ChatGPT and Claude (or any automation) read your taste and send you video picks.
 //
-//   /api/mcp    MCP server (ChatGPT or Claude custom connector; add &as=claude for Claude). Auth: ?key=MYTUBE_API_KEY or Bearer key.
+//   /api/mcp    MCP server (ChatGPT or Claude custom connector). Auth: ?key=MYTUBE_API_KEY (or Claude's own
+//               MYTUBE_CLAUDE_KEY) or Bearer key.
 //   /api/picks  GET list · POST add (API key) · POST {action:"dismiss"|"watched"} (TV or key)
 //   /api/sync   POST taste profile from the TV app (Google sign-in token)
 //
 // Env vars (Vercel → Settings → Environment Variables):
 //   MYTUBE_API_KEY          a long random secret you choose; give it to ChatGPT
+//   MYTUBE_CLAUDE_KEY       optional: a second secret, for Claude (its picks are then marked as Claude's)
 //   BLOB_STORE_ID           added automatically when you connect a Blob store (uses Vercel OIDC sign-in);
 //                           an older-style BLOB_READ_WRITE_TOKEN also works
 //   GOOGLE_CLIENT_ID        already set; used to check the TV app's sign-in token
@@ -56,8 +58,9 @@ type State = {
 
 type AssistantLog = { lastSeenAt?: string; lastPicksAt?: string; lastPicksAdded?: number };
 
-/** Which assistant is calling: `?as=claude` on the connector's URL, or Claude's own client; ChatGPT otherwise. */
+/** Which assistant is calling: Claude's own key, `?as=claude` on the connector's URL, or Claude's client; ChatGPT otherwise. */
 export function assistantName(req: Request, url: URL): string {
+  if (keyUsed(req, url) === 'claude') return 'Claude';
   const as = (url.searchParams.get('as') || '').toLowerCase();
   if (as === 'claude') return 'Claude';
   if (as === 'chatgpt') return 'ChatGPT';
@@ -193,15 +196,22 @@ async function save(s: State) {
 
 // ── auth ────────────────────────────────────────────────────
 
-function hasKey(req: Request, url: URL) {
-  const want = process.env.MYTUBE_API_KEY;
+function sameSecret(got: string, want: string | undefined) {
   if (!want || want.length < 16) return false;
-  const auth = req.headers.get('authorization') || '';
-  const got = (auth.startsWith('Bearer ') ? auth.slice(7) : '') || url.searchParams.get('key') || req.headers.get('x-api-key') || '';
   const a = Buffer.from(createHash('sha256').update(got).digest('hex'));
   const b = Buffer.from(createHash('sha256').update(want).digest('hex'));
   return timingSafeEqual(a, b);
 }
+
+/** Which key the caller used: 'main' (MYTUBE_API_KEY), 'claude' (MYTUBE_CLAUDE_KEY), or null. */
+function keyUsed(req: Request, url: URL): 'main' | 'claude' | null {
+  const auth = req.headers.get('authorization') || '';
+  const got = (auth.startsWith('Bearer ') ? auth.slice(7) : '') || url.searchParams.get('key') || req.headers.get('x-api-key') || '';
+  if (sameSecret(got, process.env.MYTUBE_API_KEY)) return 'main';
+  if (sameSecret(got, process.env.MYTUBE_CLAUDE_KEY)) return 'claude';
+  return null;
+}
+const hasKey = (req: Request, url: URL) => keyUsed(req, url) !== null;
 
 const tokenCache = new Map<string, number>();
 /** The TV app proves itself with its Google sign-in token, issued to our own OAuth client. */

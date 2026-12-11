@@ -28,8 +28,10 @@ opens the remote any time. MyTube has to be open on the TV.
 your MyTube server, so the TV and the phone show the same videos.
 
 ## Picks from ChatGPT and Claude
-Both connect to the same MCP server, `https://<your-site>/api/mcp?key=<MYTUBE_API_KEY>`.
-For Claude, add `&as=claude` to that address so its picks and status show under its own name.
+Both connect to the same MCP server, `https://<your-site>/api/mcp?key=<key>`.
+ChatGPT uses `MYTUBE_API_KEY`. Claude can have its own key: set `MYTUBE_CLAUDE_KEY` in Vercel
+(a long random secret, e.g. `openssl rand -hex 32`), redeploy, and give Claude
+`https://<your-site>/api/mcp?key=<MYTUBE_CLAUDE_KEY>`. Its picks and status then show under its own name.
 Each assistant sees its own earlier picks (and how they went) plus the other's, so they don't
 send the same video twice. Settings shows when each one last sent picks.
 
