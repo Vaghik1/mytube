@@ -29,9 +29,11 @@ your MyTube server, so the TV and the phone show the same videos.
 
 ## Picks from ChatGPT and Claude
 Both connect to the same MCP server, `https://<your-site>/api/mcp?key=<key>`.
-ChatGPT uses `MYTUBE_API_KEY`. Claude can have its own key: set `MYTUBE_CLAUDE_KEY` in Vercel
-(a long random secret, e.g. `openssl rand -hex 32`), redeploy, and give Claude
-`https://<your-site>/api/mcp?key=<MYTUBE_CLAUDE_KEY>`. Its picks and status then show under its own name.
+ChatGPT uses `MYTUBE_API_KEY`. Claude gets its own key, which MyTube makes itself: on your phone,
+open Settings, tap **Copy address for Claude**, and paste it into Claude's "Add custom connector".
+Only the YouTube account that first opens that part of Settings sees the address (or the channel in
+`MYTUBE_OWNER_CHANNEL`, if set). **New address** makes a fresh one and the old one stops working.
+`MYTUBE_CLAUDE_KEY` in Vercel still works as an extra Claude key. Claude's picks and status show under its own name.
 Each assistant sees its own earlier picks (and how they went) plus the other's, so they don't
 send the same video twice. Settings shows when each one last sent picks.
 

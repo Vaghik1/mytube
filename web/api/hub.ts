@@ -13,7 +13,7 @@
 //   GOOGLE_CLIENT_ID        already set; used to check the TV app's sign-in token
 //
 // All routes are rewritten to this single file in vercel.json.
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { get, put } from '@vercel/blob';
 
 // ── storage ─────────────────────────────────────────────────
@@ -54,13 +54,17 @@ type State = {
   assistant?: AssistantLog;
   /** Each assistant's check-ins ("ChatGPT", "Claude"). */
   assistants?: Record<string, AssistantLog>;
+  /** Claude's own key, made by the server; the signed-in app shows Claude's connector address with it. */
+  claudeKey?: string;
+  /** The YouTube channel that first opened Settings: only it is shown Claude's address. */
+  ownerChannel?: string;
 };
 
 type AssistantLog = { lastSeenAt?: string; lastPicksAt?: string; lastPicksAdded?: number };
 
 /** Which assistant is calling: Claude's own key, `?as=claude` on the connector's URL, or Claude's client; ChatGPT otherwise. */
-export function assistantName(req: Request, url: URL): string {
-  if (keyUsed(req, url) === 'claude') return 'Claude';
+export function assistantName(req: Request, url: URL, used: KeyUsed = null): string {
+  if (used === 'claude') return 'Claude';
   const as = (url.searchParams.get('as') || '').toLowerCase();
   if (as === 'claude') return 'Claude';
   if (as === 'chatgpt') return 'ChatGPT';
@@ -203,15 +207,64 @@ function sameSecret(got: string, want: string | undefined) {
   return timingSafeEqual(a, b);
 }
 
-/** Which key the caller used: 'main' (MYTUBE_API_KEY), 'claude' (MYTUBE_CLAUDE_KEY), or null. */
-function keyUsed(req: Request, url: URL): 'main' | 'claude' | null {
+type KeyUsed = 'main' | 'claude' | null;
+const keyGiven = (req: Request, url: URL) => {
   const auth = req.headers.get('authorization') || '';
-  const got = (auth.startsWith('Bearer ') ? auth.slice(7) : '') || url.searchParams.get('key') || req.headers.get('x-api-key') || '';
+  return (auth.startsWith('Bearer ') ? auth.slice(7) : '') || url.searchParams.get('key') || req.headers.get('x-api-key') || '';
+};
+
+/**
+ * Which key the caller used: 'main' (MYTUBE_API_KEY, ChatGPT's), 'claude' (Claude's own: the one the
+ * server made and Settings shows, or MYTUBE_CLAUDE_KEY), or null.
+ */
+async function whichKey(req: Request, url: URL): Promise<KeyUsed> {
+  const got = keyGiven(req, url);
   if (sameSecret(got, process.env.MYTUBE_API_KEY)) return 'main';
   if (sameSecret(got, process.env.MYTUBE_CLAUDE_KEY)) return 'claude';
+  if (got.length >= 16 && !got.startsWith('ya29.')) {
+    const s = await load().catch(() => null);
+    if (sameSecret(got, s?.claudeKey)) return 'claude';
+  }
   return null;
 }
-const hasKey = (req: Request, url: URL) => keyUsed(req, url) !== null;
+
+const channelCache = new Map<string, string>();
+/** The signed-in person's YouTube channel id (the app only has the YouTube scope, so this is who they are). */
+async function channelOf(req: Request): Promise<string | null> {
+  const auth = req.headers.get('authorization') || '';
+  if (!auth.startsWith('Bearer ya29.')) return null;
+  const tok = auth.slice(7);
+  const hit = channelCache.get(tok);
+  if (hit) return hit;
+  const r = await fetch('https://www.googleapis.com/youtube/v3/channels?part=id&mine=true', { headers: { Authorization: auth } }).catch(() => null);
+  if (!r?.ok) return null;
+  const id = ((await r.json().catch(() => ({}))) as { items?: { id?: string }[] }).items?.[0]?.id;
+  if (id) channelCache.set(tok, id);
+  return id || null;
+}
+
+/**
+ * Whether this signed-in person owns MyTube. MYTUBE_OWNER_CHANNEL wins if set; otherwise the first
+ * channel to ask is remembered as the owner, so no one else signed in to the app sees Claude's key.
+ */
+async function isOwner(req: Request, s: State) {
+  const ch = await channelOf(req);
+  if (!ch) return false;
+  const want = process.env.MYTUBE_OWNER_CHANNEL || s.ownerChannel;
+  if (want) return want === ch;
+  s.ownerChannel = ch;
+  await save(s);
+  return true;
+}
+
+/** The address to give Claude as a custom connector (makes Claude's key the first time). */
+async function claudeConnector(s: State, origin: string, renew = false) {
+  if (!s.claudeKey || renew) {
+    s.claudeKey = randomBytes(24).toString('hex');
+    await save(s);
+  }
+  return `${origin}/api/mcp?key=${s.claudeKey}`;
+}
 
 const tokenCache = new Map<string, number>();
 /** The TV app proves itself with its Google sign-in token, issued to our own OAuth client. */
@@ -550,9 +603,10 @@ const TOOLS = [
 async function mcp(req: Request, url: URL) {
   if (req.method === 'GET') return new Response('MyTube MCP server. Use POST (Streamable HTTP).', { status: 405, headers: { Allow: 'POST' } });
   if (req.method === 'DELETE') return new Response(null, { status: 204 });
-  if (!hasKey(req, url)) return json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized: add ?key=YOUR_MYTUBE_API_KEY to the URL' } }, 401);
+  const used = await whichKey(req, url);
+  if (!used) return json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized: add ?key=YOUR_MYTUBE_API_KEY to the URL' } }, 401);
 
-  const who = assistantName(req, url);
+  const who = assistantName(req, url, used);
   const body = await req.json().catch(() => null);
   const msgs = Array.isArray(body) ? body : [body];
   const out: unknown[] = [];
@@ -614,7 +668,8 @@ async function mcp(req: Request, url: URL) {
 // ── REST ────────────────────────────────────────────────────
 
 async function picks(req: Request, url: URL) {
-  const key = hasKey(req, url);
+  const used = await whichKey(req, url);
+  const key = used !== null;
   const tv = key ? false : await isTvApp(req);
   if (!key && !tv) return json({ error: 'unauthorized' }, 401);
   const s = await load();
@@ -626,15 +681,22 @@ async function picks(req: Request, url: URL) {
       picks: visible,
       preferences: s.preferences ?? emptyPrefs(),
       assistant: assistantStatus(s),
-      profile: key ? viewerSummary(s, assistantName(req, url)) : undefined,
+      profile: key ? viewerSummary(s, assistantName(req, url, used)) : undefined,
+      connectors: tv && url.searchParams.get('connectors') === '1' && (await isOwner(req, s))
+        ? { claude: await claudeConnector(s, url.origin) }
+        : undefined,
     });
   }
   if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
   const body = (await req.json().catch(() => ({}))) as { action?: string; id?: string; videoId?: string; items?: PickInput[] } & PickInput;
   if (body.action === 'reset_preferences') return json(await updatePreferences({ reset: true }));
+  if (body.action === 'new_claude_address') {
+    if (!tv || !(await isOwner(req, s))) return json({ error: 'only the owner can do that' }, 403);
+    return json({ connectors: { claude: await claudeConnector(s, url.origin, true) } });
+  }
   if (body.action === 'update_preferences') {
     if (!key) return json({ error: 'updating preferences needs the API key' }, 401);
-    return json(await updatePreferences(body as PrefsInput, assistantName(req, url)));
+    return json(await updatePreferences(body as PrefsInput, assistantName(req, url, used)));
   }
   if (body.action === 'dismiss' || body.action === 'watched') {
     let n = 0;
@@ -648,9 +710,9 @@ async function picks(req: Request, url: URL) {
     return json({ updated: n });
   }
   if (!key) return json({ error: 'adding picks needs the API key' }, 401);
-  if (body.action === 'watch_live') return json(await addLiveWatches((body as any).items || [body], url.searchParams.get('source') || assistantName(req, url)));
+  if (body.action === 'watch_live') return json(await addLiveWatches((body as any).items || [body], url.searchParams.get('source') || assistantName(req, url, used)));
   const items = Array.isArray(body.items) ? body.items : [body];
-  return json(await addPicks(items, url.searchParams.get('source') || assistantName(req, url)));
+  return json(await addPicks(items, url.searchParams.get('source') || assistantName(req, url, used)));
 }
 
 async function sync(req: Request) {

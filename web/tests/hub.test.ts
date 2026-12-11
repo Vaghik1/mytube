@@ -670,3 +670,64 @@ describe('assistant status for picks sent before check-ins were recorded', () =>
     expect(hub.assistantStatus({ picks: [] }).lastPicksAt).toBeUndefined();
   });
 });
+
+describe("Claude's connector address, made by MyTube", () => {
+  // tokeninfo says the token is this app's; the YouTube API says whose channel it is.
+  const signIn = (channel: string) =>
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (u: string) =>
+        String(u).includes('youtube/v3/channels')
+          ? new Response(JSON.stringify({ items: [{ id: channel }] }), { status: 200 })
+          : new Response(JSON.stringify({ aud: 'client-123', expires_in: '3600' }), { status: 200 }),
+      ),
+    );
+  const ask = async (token = 'ya29.owner') =>
+    (await hub.GET(new Request('https://mytube.test/api/hub?r=picks&connectors=1', { headers: { Authorization: `Bearer ${token}` } }))).json();
+  const callWith = (address: string) =>
+    hub.POST(
+      new Request(address.replace('/api/mcp?', '/api/hub?r=mcp&'), {
+        method: 'POST',
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'recommend_videos', arguments: { items: [{ url: 'ccccccccccc' }] } } }),
+      }),
+    );
+
+  it("gives the owner an address that works for Claude, and the same one next time", async () => {
+    signIn('UC-owner');
+    const first = (await ask()).connectors.claude as string;
+    expect(first).toMatch(/^https:\/\/mytube\.test\/api\/mcp\?key=[0-9a-f]{48}$/);
+    expect((await ask()).connectors.claude).toBe(first);
+    expect((await callWith(first)).status).toBe(200);
+    const a = (await (await hub.GET(new Request('https://mytube.test/api/hub?r=picks', { headers: { Authorization: 'Bearer ya29.owner' } }))).json()).assistant;
+    expect(a.by.Claude.week.sent).toBe(1);
+  });
+
+  it('shows nothing to another signed-in account', async () => {
+    signIn('UC-owner');
+    await ask();
+    signIn('UC-someone-else');
+    expect((await ask('ya29.other')).connectors).toBeUndefined();
+    const res = await hub.POST(
+      new Request('https://mytube.test/api/hub?r=picks', { method: 'POST', headers: { Authorization: 'Bearer ya29.other' }, body: JSON.stringify({ action: 'new_claude_address' }) }),
+    );
+    expect(res.status).toBe(403);
+  });
+
+  it('is not sent unless asked, and never to a key caller', async () => {
+    signIn('UC-owner');
+    expect((await (await hub.GET(new Request('https://mytube.test/api/hub?r=picks', { headers: { Authorization: 'Bearer ya29.owner' } }))).json()).connectors).toBeUndefined();
+    expect((await (await hub.GET(new Request(`https://mytube.test/api/hub?r=picks&connectors=1&key=${KEY}`))).json()).connectors).toBeUndefined();
+  });
+
+  it('a new address stops the old one working', async () => {
+    signIn('UC-owner');
+    const old = (await ask()).connectors.claude as string;
+    const res = await hub.POST(
+      new Request('https://mytube.test/api/hub?r=picks', { method: 'POST', headers: { Authorization: 'Bearer ya29.owner' }, body: JSON.stringify({ action: 'new_claude_address' }) }),
+    );
+    const fresh = (await res.json()).connectors.claude as string;
+    expect(fresh).not.toBe(old);
+    expect((await callWith(old)).status).toBe(401);
+    expect((await callWith(fresh)).status).toBe(200);
+  });
+});

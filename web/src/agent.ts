@@ -80,6 +80,18 @@ export async function getPicks(fresh = false): Promise<AgentPick[]> {
   return picksCache.v;
 }
 
+/** The address to paste into Claude as a custom connector (only the owner gets one). */
+export async function getClaudeAddress(): Promise<string | null> {
+  const data = await hub('/api/picks?connectors=1');
+  return data.connectors?.claude || null;
+}
+
+/** Makes a new Claude address; the old one stops working. */
+export async function newClaudeAddress(): Promise<string | null> {
+  const data = await hub('/api/picks', { method: 'POST', body: JSON.stringify({ action: 'new_claude_address' }) });
+  return data.connectors?.claude || null;
+}
+
 // ── Are the assistants' hourly runs working (ChatGPT, Claude)? ──
 
 type OneStatus = {

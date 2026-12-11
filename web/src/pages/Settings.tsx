@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { clearCache } from '../api';
 import { signOut } from '../auth';
 import { loadRemotePrefs, defaultSettings, loadSettings, saveSettings, type Settings as S } from '../config';
-import { android, isTouch } from '../tv';
+import { android, isTouch, isTVApp } from '../tv';
 import { buildProfile, clearHistory } from '../history';
-import { describeAssistant, getPicks, loadAssistantStatus, resetAssistantPrefs } from '../agent';
+import { describeAssistant, getClaudeAddress, getPicks, loadAssistantStatus, newClaudeAddress, resetAssistantPrefs } from '../agent';
 import { clearHistoryEverywhere, syncSoon } from '../historySync';
 import { importTakeoutFile } from '../ytImport';
 import { canSelfUpdate, checkForUpdate, installUpdate, installedVersion, useUpdate } from '../update';
@@ -91,6 +91,63 @@ function AppUpdates() {
           </button>
         )}
       </div>
+    </>
+  );
+}
+
+/** Claude's connector address, copied on the phone and pasted into Claude's "Add custom connector". */
+export function ConnectClaude({ canCopy = !isTVApp }: { canCopy?: boolean }) {
+  const [address, setAddress] = useState<string | null>(null);
+  const [state, setState] = useState<'idle' | 'copied' | 'failed' | 'none'>('idle');
+  useEffect(() => {
+    if (!canCopy) return;
+    let live = true;
+    getClaudeAddress()
+      .then((a) => live && (a ? setAddress(a) : setState('none')))
+      .catch(() => live && setState('none'));
+    return () => {
+      live = false;
+    };
+  }, [canCopy]);
+  const copy = (a: string) =>
+    navigator.clipboard
+      .writeText(a)
+      .then(() => setState('copied'))
+      .catch(() => setState('failed'));
+
+  return (
+    <>
+      <h2 className="section-title">Connect Claude</h2>
+      {!canCopy ? (
+        <p className="muted">Open MyTube Settings on your phone to copy Claude's address.</p>
+      ) : state === 'none' ? (
+        <p className="muted">Claude's address is only shown to the account that set up MyTube.</p>
+      ) : (
+        <>
+          <p className="muted">
+            In Claude, open Settings, then Connectors, add a custom connector named MyTube, and paste this address. Keep it private: it lets
+            Claude add picks.
+          </p>
+          <div className="chips wrap">
+            <button className="chip focusable" disabled={!address} onClick={() => address && copy(address)}>
+              {state === 'copied' ? 'Copied' : 'Copy address for Claude'}
+            </button>
+            <button
+              className="chip focusable"
+              disabled={!address}
+              onClick={() => {
+                if (!window.confirm('Make a new address? The old one stops working, so Claude needs the new one.')) return;
+                newClaudeAddress()
+                  .then((a) => (a ? (setAddress(a), setState('idle')) : setState('none')))
+                  .catch(() => setState('failed'));
+              }}
+            >
+              New address
+            </button>
+          </div>
+          {state === 'failed' && <p className="assistant-warning">That didn't work. Try again in a moment.</p>}
+        </>
+      )}
     </>
   );
 }
@@ -229,6 +286,8 @@ export function Settings() {
           </button>
         </div>
       )}
+
+      <ConnectClaude />
 
       <AppUpdates />
 
