@@ -24,8 +24,10 @@ YouTube does not give outside apps your personal recommendations, watch history 
 "For you" is built from your own signals: your subscriptions, channels you watch and like, your
 imported YouTube history, and ChatGPT's picks. It never uses regional Trending charts.
 
-Note: `android/keystore/mytube.jks` signs the APK so updates install over the old version.
-The repo is public, so move it to a GitHub secret if you ever publish this app for others.
+Note: the APK is signed with the same key on every build, so updates install over the old version.
+The key is not in the repo: the Android workflow restores it from three GitHub Actions secrets,
+`MYTUBE_KEYSTORE_BASE64` (the .jks file in base64), `MYTUBE_KEYSTORE_PASSWORD` and `MYTUBE_KEY_PASSWORD`.
+Keep a copy of the .jks file somewhere safe: an APK signed with another key can't update the installed app.
 
 ## Tests
 `cd web && npm test` runs the unit tests (Vitest, ~2 s). They cover:

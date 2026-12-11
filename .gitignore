@@ -8,3 +8,7 @@ android/local.properties
 *.iml
 .idea
 *.tsbuildinfo
+
+# Signing key: kept in GitHub secrets, never committed
+*.jks
+*.keystore
