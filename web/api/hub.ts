@@ -67,8 +67,15 @@ const WEEK_MS = 7 * 86400_000;
 export function assistantStatus(s: State, now = Date.now()) {
   const week = s.picks.filter((p) => p.type === 'video' && Date.parse(p.addedAt) >= now - WEEK_MS);
   const count = (st: Pick['status']) => week.filter((p) => p.status === st).length;
+  // Picks sent before check-ins were recorded still count: the newest one says when picks last came.
+  const newest = s.picks.filter((p) => p.type === 'video').reduce((m, p) => (p.addedAt > m ? p.addedAt : m), '');
+  const logged = s.assistant?.lastPicksAt || '';
+  const lastPicksAt = (newest > logged ? newest : logged) || undefined;
+  const batch = s.picks.filter((p) => p.type === 'video' && Math.abs(Date.parse(p.addedAt) - Date.parse(newest)) < 60_000).length;
   return {
     ...s.assistant,
+    lastPicksAt,
+    lastPicksAdded: lastPicksAt && lastPicksAt === logged ? s.assistant?.lastPicksAdded : batch || undefined,
     week: { sent: week.length, watched: count('watched'), dismissed: count('dismissed'), waiting: count('new') },
   };
 }

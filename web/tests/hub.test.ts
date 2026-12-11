@@ -461,3 +461,25 @@ describe("assistant status (is ChatGPT's hourly run working?)", () => {
     expect(st.week).toEqual({ sent: 1, watched: 0, dismissed: 0, waiting: 1 });
   });
 });
+
+describe('assistant status for picks sent before check-ins were recorded', () => {
+  it('takes the last picks time from the newest pick', () => {
+    const t = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
+    const st = hub.assistantStatus({
+      picks: [
+        { id: '1', type: 'video', videoId: 'aaaaaaaaaaa', source: 'ChatGPT', addedAt: t(5), status: 'new' },
+        { id: '2', type: 'video', videoId: 'bbbbbbbbbbb', source: 'ChatGPT', addedAt: t(5), status: 'new' },
+        { id: '3', type: 'video', videoId: 'ccccccccccc', source: 'ChatGPT', addedAt: t(30), status: 'watched' },
+      ],
+    });
+    const age = Date.now() - Date.parse(st.lastPicksAt!);
+    expect(age).toBeGreaterThanOrEqual(5 * 3600_000);
+    expect(age).toBeLessThan(5.1 * 3600_000);
+    expect(st.lastPicksAdded).toBe(2);
+    expect(st.week.sent).toBe(3);
+  });
+
+  it('has no last picks time when nothing was ever sent', () => {
+    expect(hub.assistantStatus({ picks: [] }).lastPicksAt).toBeUndefined();
+  });
+});
