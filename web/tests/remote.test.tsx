@@ -1,6 +1,22 @@
-import { cleanup } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { TvRemote } from '../src/components/TvRemote';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { listenForTvCommands, POLL_MS, sendToTv } from '../src/remote';
+import {
+  addToTvQueue,
+  FAST_POLL_MS,
+  listenForTvCommands,
+  onRemoteControl,
+  POLL_MS,
+  queuedFromPhone,
+  REMOTE_ACTIVE_MS,
+  remoteActive,
+  reportTvStatus,
+  runControl,
+  sendRemote,
+  sendToTv,
+  takeFromTvQueue,
+  usedRemoteRecently,
+} from '../src/remote';
 import { signIn } from './youtube-mock';
 
 let stop: (() => void) | undefined;
@@ -28,7 +44,7 @@ describe('Play on TV', () => {
     const [url, init] = f.mock.calls[0];
     expect(url).toBe('/api/remote');
     expect(init!.method).toBe('POST');
-    expect(JSON.parse(String(init!.body))).toEqual({ videoId: 'dQw4w9WgXcQ', start: 42 });
+    expect(JSON.parse(String(init!.body))).toEqual({ type: 'open', videoId: 'dQw4w9WgXcQ', start: 42 });
     expect((init!.headers as Record<string, string>).Authorization).toMatch(/^Bearer /);
   });
 
@@ -55,5 +71,120 @@ describe('Play on TV', () => {
     document.dispatchEvent(new Event('visibilitychange'));
     await vi.advanceTimersByTimeAsync(10);
     expect(f).toHaveBeenCalled();
+  });
+});
+
+describe('the phone as a remote', () => {
+  it('sends pause, seek and queue commands and remembers it was used', async () => {
+    const f = server(null);
+    expect(usedRemoteRecently()).toBe(false);
+    await sendRemote({ type: 'toggle' });
+    await sendRemote({ type: 'seek', by: -10 });
+    await sendRemote({ type: 'queue', videoId: 'dQw4w9WgXcQ' });
+    expect(f.mock.calls.map(([, init]) => JSON.parse(String(init!.body)))).toEqual([
+      { type: 'toggle' },
+      { type: 'seek', by: -10 },
+      { type: 'queue', videoId: 'dQw4w9WgXcQ' },
+    ]);
+    expect(usedRemoteRecently()).toBe(true);
+  });
+
+  it('the TV runs every new command once, in order; commands from before the remote count as Play on TV', async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const list = [
+      { id: 'a', type: 'toggle', at: now },
+      { id: 'b', type: 'seek', by: 10, at: now },
+    ];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ commands: list }), { status: 200 })));
+    const got: string[] = [];
+    stop = listenForTvCommands((c) => got.push(`${c.type}${c.by ?? ''}`));
+    await vi.advanceTimersByTimeAsync(10);
+    list.push({ id: 'c', type: 'next', at: now });
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(got).toEqual(['toggle', 'seek10', 'next']);
+    stop();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ command: { id: 'old', videoId: 'dQw4w9WgXcQ', start: 3, at: now } }), { status: 200 })));
+    const old: unknown[] = [];
+    stop = listenForTvCommands((c) => old.push(c));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(old).toEqual([expect.objectContaining({ type: 'open', videoId: 'dQw4w9WgXcQ' })]);
+  });
+
+  it('after a command the TV checks every second or two, and slows down again a few minutes later', async () => {
+    vi.useFakeTimers();
+    let n = 0;
+    const f = vi.fn(async () =>
+      new Response(JSON.stringify({ commands: n++ === 0 ? [{ id: `x${Date.now()}`, type: 'hello', at: Date.now() }] : [] }), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', f);
+    stop = listenForTvCommands(() => {});
+    await vi.advanceTimersByTimeAsync(10);
+    expect(remoteActive()).toBe(true);
+    const before = f.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(FAST_POLL_MS * 4 + 10);
+    expect(f.mock.calls.length - before).toBe(4);
+    await vi.advanceTimersByTimeAsync(REMOTE_ACTIVE_MS);
+    expect(remoteActive()).toBe(false);
+    const slow = f.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(POLL_MS * 2 + 10);
+    expect(f.mock.calls.length - slow).toBe(2);
+  });
+
+  it("the TV says what it's playing only while the phone is used as a remote, and not twice the same", async () => {
+    vi.useFakeTimers();
+    const posts: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_u: string, init?: RequestInit) => {
+      if (init?.method === 'POST') posts.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({ commands: [] }), { status: 200 });
+    }));
+    await vi.advanceTimersByTimeAsync(REMOTE_ACTIVE_MS + 1000); // the remote from the test above is long idle
+    await reportTvStatus({ videoId: 'dQw4w9WgXcQ', playing: true, pos: 5 });
+    expect(posts).toEqual([]);
+    await reportTvStatus({ videoId: 'dQw4w9WgXcQ', playing: true, pos: 5 }, true);
+    await reportTvStatus({ videoId: 'dQw4w9WgXcQ', playing: true, pos: 6 }, false);
+    expect(posts).toEqual([{ status: { videoId: 'dQw4w9WgXcQ', playing: true, pos: 5 } }]);
+  });
+
+  it('passes controls to the player and keeps the videos queued from the phone in order', () => {
+    const seen: string[] = [];
+    expect(runControl({ type: 'toggle' })).toBe(false); // nothing playing
+    const off = onRemoteControl((c) => (seen.push(c.type), true));
+    expect(runControl({ type: 'pause' })).toBe(true);
+    off();
+    expect(seen).toEqual(['pause']);
+    addToTvQueue('aaaaaaaaaaa');
+    addToTvQueue('bbbbbbbbbbb');
+    addToTvQueue('aaaaaaaaaaa'); // queued again: moves to the end
+    expect(queuedFromPhone()).toEqual(['bbbbbbbbbbb', 'aaaaaaaaaaa']);
+    expect(takeFromTvQueue()).toBe('bbbbbbbbbbb');
+    expect(takeFromTvQueue()).toBe('aaaaaaaaaaa');
+    expect(takeFromTvQueue()).toBeUndefined();
+  });
+});
+
+describe('the remote panel on the phone', () => {
+  it("shows what the TV is playing and sends play/pause", async () => {
+    const posts: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_u: string, init?: RequestInit) => {
+      if (init?.method === 'POST') posts.push(JSON.parse(String(init.body)));
+      const tv = { videoId: 'dQw4w9WgXcQ', title: 'Round 5', channelTitle: 'Chess', playing: true, pos: 65, dur: 600, queued: 1, at: Date.now() };
+      return new Response(JSON.stringify({ ok: true, commands: [], tv }), { status: 200 });
+    }));
+    render(<TvRemote onClose={() => {}} />);
+    expect(await screen.findByText('Round 5')).toBeTruthy();
+    expect(document.querySelector('.tv-remote-now .card-meta')!.textContent).toBe('Chess • 1:05 / 10:00 • 1 queued');
+    fireEvent.click(screen.getByLabelText('Pause'));
+    await waitFor(() => expect(posts).toEqual([{ type: 'hello' }, { type: 'toggle' }]));
+    expect(screen.getByLabelText('Play')).toBeTruthy(); // shows the change straight away
+  });
+
+  it('says so when the TV does not answer', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true, tv: null }), { status: 200 })));
+    render(<TvRemote onClose={() => {}} />);
+    expect(screen.getByText('Connecting to your TV…')).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(screen.getByText(/Is MyTube open on it\?/)).toBeTruthy();
   });
 });

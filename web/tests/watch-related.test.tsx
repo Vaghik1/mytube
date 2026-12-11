@@ -138,8 +138,8 @@ describe('Play on TV button (phone)', () => {
     signIn();
     const posts: any[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/remote') posts.push(JSON.parse(String(init?.body)));
-      return new Response(JSON.stringify({ ok: true }), { status: url === '/api/remote' ? 200 : 404 });
+      if (url === '/api/remote' && init?.method === 'POST') posts.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ ok: true, tv: null }), { status: url === '/api/remote' ? 200 : 404 });
     }));
     const players: any[] = [];
     (window as any).YT = {
@@ -161,8 +161,15 @@ describe('Play on TV button (phone)', () => {
     await waitFor(() => expect(players).toHaveLength(1));
     fireEvent.click(await screen.findByText('📺 Play on TV'));
     await waitFor(() => expect(screen.getByText('Playing on your TV')).toBeTruthy());
-    expect(posts).toEqual([{ videoId: 'tvvid', start: 95 }]);
+    expect(posts[0]).toEqual({ type: 'open', videoId: 'tvvid', start: 95 });
     expect(players[0].paused).toBe(true);
+    // The remote opens, and wakes the TV up so it answers quickly.
+    expect(screen.getByRole('dialog', { name: 'TV remote' })).toBeTruthy();
+    await waitFor(() => expect(posts).toContainEqual({ type: 'hello' }));
+    fireEvent.click(screen.getByLabelText('Forward 10 seconds'));
+    await waitFor(() => expect(posts).toContainEqual({ type: 'seek', by: 10 }));
+    fireEvent.click(screen.getByText('➕ Queue on TV'));
+    await waitFor(() => expect(posts).toContainEqual({ type: 'queue', videoId: 'tvvid' }));
     vi.unstubAllGlobals();
     delete (window as any).YT;
   });

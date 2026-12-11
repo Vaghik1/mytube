@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Icon } from './Sidebar';
+import { TvRemote } from './TvRemote';
 
 /** How far you must scroll before the top bar hides (px), and the jitter we ignore. */
 export const HIDE_AFTER = 56;
@@ -17,6 +18,7 @@ export function PhoneChrome() {
   const nav = useNavigate();
   const [scrolled, setScrolled] = useState(false);
   const [hidden, setHidden] = useState(false);
+  const [remote, setRemote] = useState(false);
 
   useEffect(() => {
     let last = 0;
@@ -42,10 +44,16 @@ export function PhoneChrome() {
           <span className="logo-mark">▶</span>
           <span>MyTube</span>
         </button>
-        <button className="topbar-btn" onClick={() => nav('/search')} aria-label="Search">
-          <Icon name="search" />
-        </button>
+        <span className="topbar-actions">
+          <button className="topbar-btn" onClick={() => setRemote(!remote)} aria-label="TV remote">
+            <Icon name="tv" />
+          </button>
+          <button className="topbar-btn" onClick={() => nav('/search')} aria-label="Search">
+            <Icon name="search" />
+          </button>
+        </span>
       </header>
+      {remote && <TvRemote onClose={() => setRemote(false)} />}
     </>
   );
 }

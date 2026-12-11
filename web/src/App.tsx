@@ -3,7 +3,8 @@ import { Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { isSignedIn, onAuthChange } from './auth';
 import { syncProfile } from './agent';
 import { startPreviews } from './preview';
-import { listenForTvCommands } from './remote';
+import { addToTvQueue, listenForTvCommands, reportTvStatus, runControl, type Control } from './remote';
+import { fetchSaved } from './saved';
 import { startHistorySync } from './historySync';
 import { isTVApp } from './tv';
 import { Sidebar } from './components/Sidebar';
@@ -31,7 +32,10 @@ export function App() {
   // Share the taste profile with the assistant hub now and then.
   useEffect(() => {
     if (!signedIn) return;
-    const run = () => syncProfile().catch(() => {});
+    const run = () => {
+      syncProfile().catch(() => {});
+      fetchSaved().catch(() => {}); // Watch later, with what the other device saved
+    };
     run();
     const t = window.setInterval(run, 5 * 60_000);
     return () => window.clearInterval(t);
@@ -40,12 +44,22 @@ export function App() {
   // Same watch history on the TV and the phone.
   useEffect(() => (signedIn ? startHistorySync() : undefined), [signedIn]);
 
-  // TV: play videos sent from the phone ("Play on TV").
+  // TV: the phone as a remote (Play on TV, Queue on TV, pause, seek, next).
   useEffect(() => {
     if (!signedIn || !isTVApp) return;
-    return listenForTvCommands((c) =>
-      navigate(`/watch/${c.videoId}`, { replace: location.pathname.startsWith('/watch/'), state: { start: c.start, fromPhone: c.id } }),
-    );
+    return listenForTvCommands((c) => {
+      const watching = location.pathname.startsWith('/watch/');
+      if (c.type === 'open' || (c.type === 'queue' && !watching)) {
+        if (c.videoId)
+          navigate(`/watch/${c.videoId}`, { replace: watching, state: { start: c.start, fromPhone: c.id } });
+      } else if (c.type === 'queue') {
+        if (c.videoId) addToTvQueue(c.videoId);
+      } else if (c.type !== 'hello') {
+        runControl({ type: c.type as Control, by: c.by });
+      }
+      // Nothing playing: say so, so the phone doesn't wait for an answer.
+      if (!watching && c.type !== 'open' && c.type !== 'queue') reportTvStatus({ playing: false });
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signedIn]);
 

@@ -10,7 +10,18 @@ import { SubscribeButton } from './Channel';
 import type { Queue } from '../components/VideoCard';
 import { VideoGrid } from '../components/VideoGrid';
 import { focusFirst, isTouch, openInYouTube, pushBackHandler, pushKeyHandler } from '../tv';
-import { sendToTv } from '../remote';
+import {
+  onRemoteControl,
+  onTvQueueChange,
+  queuedFromPhone,
+  reportTvStatus,
+  sendRemote,
+  sendToTv,
+  takeFromTvQueue,
+  usedRemoteRecently,
+} from '../remote';
+import { setSaved, useSaved } from '../saved';
+import { TvRemote } from '../components/TvRemote';
 import { syncSoon } from '../historySync';
 import { fmtCount, fmtDuration, timeAgo } from '../util';
 
@@ -118,6 +129,11 @@ export function Watch() {
   const [rating, setRating] = useState<'like' | 'dislike' | 'none'>('none');
   const [upNext, setUpNext] = useState<Video[]>([]);
   const [descOpen, setDescOpen] = useState(false);
+  /** TV: videos queued from the phone, played before the rest of Up next. */
+  const [phoneQueue, setPhoneQueue] = useState<Video[]>([]);
+  /** Phone: the TV remote panel is open. */
+  const [remoteOpen, setRemoteOpen] = useState(false);
+  const saved = useSaved(id);
   const osdTimer = useRef<number>(0);
   const [subtitles, setSubtitles] = useState(() => loadSettings().subtitles);
   /** Until when the player keeps applying the subtitle choice for this video (0 = not started yet). */
@@ -175,6 +191,12 @@ export function Watch() {
   };
 
   const goNext = () => {
+    const fromPhone = takeFromTvQueue();
+    if (fromPhone) {
+      // Keep the list you came from: it carries on after the phone's videos.
+      nav(`/watch/${fromPhone}`, { replace: true, state: { queue } });
+      return true;
+    }
     if (queue && nextIndex >= 0) {
       nav(`/watch/${queue.ids[nextIndex]}`, { replace: true, state: { queue: { ...queue, index: nextIndex } } });
       return true;
@@ -243,7 +265,8 @@ export function Watch() {
             setPlaying(e.data === 1);
             if (e.data === 1) setError(null);
             if (e.data === 0) {
-              if (!(loadSettings().autoplayNext && goNextRef.current())) backToListRef.current();
+              // Videos queued from the phone always play; the rest of the list only with autoplay on.
+              if (!((queuedFromPhone().length > 0 || loadSettings().autoplayNext) && goNextRef.current())) backToListRef.current();
             }
             if (e.data === 2) setOsd(true); // paused: show where you are
           },
@@ -432,6 +455,75 @@ export function Watch() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // TV: the phone as a remote. Pause, seek and next work like the buttons on the TV remote.
+  useEffect(() => {
+    if (isTouch) return;
+    return onRemoteControl((c) => {
+      const p = player.current;
+      if (!p?.getPlayerState) return false;
+      silentUntil.current = 0;
+      if (c.type === 'next') {
+        if (!goNextRef.current()) flash('Nothing queued after this video');
+        return true;
+      }
+      if (c.type === 'seek' && c.by) {
+        p.seekTo(Math.max(0, (p.getCurrentTime() || 0) + c.by), true);
+        // Tell the phone where it is now (a few seconds' change alone isn't sent).
+        window.setTimeout(() => statusRef.current(true), 800);
+      }
+      if (c.type === 'toggle') p.getPlayerState() === 1 ? p.pauseVideo() : p.playVideo();
+      if (c.type === 'play') p.playVideo();
+      if (c.type === 'pause') p.pauseVideo();
+      showOsd();
+      return true;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // TV: videos queued from the phone go at the top of Up next.
+  useEffect(() => {
+    if (isTouch) return;
+    let count = queuedFromPhone().length;
+    const load = () => {
+      const ids = queuedFromPhone();
+      if (ids.length > count) flash(`Queued from your phone (${ids.length} waiting)`);
+      count = ids.length;
+      if (!ids.length) return setPhoneQueue([]);
+      getVideos(ids).then(setPhoneQueue).catch(() => {});
+    };
+    load();
+    return onTvQueueChange(load);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // TV: tell the phone's remote what's playing (only while the phone is being used as one).
+  const sendStatus = (force = false) => {
+    const p = player.current;
+    if (!p?.getPlayerState) return;
+    reportTvStatus(
+      {
+        videoId: id,
+        title: videoRef.current?.id === id ? videoRef.current.title : undefined,
+        channelTitle: videoRef.current?.id === id ? videoRef.current.channelTitle : undefined,
+        playing: p.getPlayerState() === 1 || p.getPlayerState() === 3,
+        pos: Math.floor(p.getCurrentTime?.() || 0),
+        dur: Math.floor(p.getDuration?.() || 0),
+        queued: queuedFromPhone().length,
+      },
+      force,
+    );
+  };
+  const statusRef = useRef(sendStatus);
+  statusRef.current = sendStatus;
+  useEffect(() => {
+    if (isTouch) return;
+    const t = window.setInterval(() => statusRef.current(), 1000);
+    return () => {
+      window.clearInterval(t);
+      reportTvStatus({ playing: false }); // left the player: nothing on now
+    };
+  }, []);
+
   useEffect(() => {
     if (mode === 'details') requestAnimationFrame(() => focusFirst());
     else (document.activeElement as HTMLElement | null)?.blur();
@@ -544,6 +636,16 @@ export function Watch() {
               <button className={`btn focusable${subtitles ? ' on' : ''}`} onClick={toggleSubtitles}>
                 Subtitles: {subtitles ? 'On' : 'Off'}
               </button>
+              <button
+                className={`btn focusable${saved ? ' on' : ''}`}
+                onClick={() =>
+                  setSaved(id, !saved)
+                    .then(() => flash(saved ? 'Removed from Watch later' : 'Saved to Watch later'))
+                    .catch(() => flash("Couldn't save: check your connection"))
+                }
+              >
+                {saved ? '✓ Saved' : '🕒 Save'}
+              </button>
               {isTouch && (
                 <button
                   className="btn focusable"
@@ -553,11 +655,29 @@ export function Watch() {
                       .then(() => {
                         player.current?.pauseVideo?.();
                         flash('Playing on your TV');
+                        setRemoteOpen(true);
                       })
                       .catch(() => flash("Couldn't reach the TV"));
                   }}
                 >
                   📺 Play on TV
+                </button>
+              )}
+              {isTouch && (
+                <button
+                  className="btn focusable"
+                  onClick={() =>
+                    sendRemote({ type: 'queue', videoId: id })
+                      .then(() => flash('Queued on your TV: it plays after the current video'))
+                      .catch(() => flash("Couldn't reach the TV"))
+                  }
+                >
+                  ➕ Queue on TV
+                </button>
+              )}
+              {isTouch && !remoteOpen && usedRemoteRecently() && (
+                <button className="btn focusable" onClick={() => setRemoteOpen(true)}>
+                  TV remote
                 </button>
               )}
               <button className="btn focusable" onClick={() => openInYouTube(id)}>
@@ -590,6 +710,12 @@ export function Watch() {
             ) : (
               video?.description && <p className="description">{video.description.slice(0, 700)}</p>
             )}
+            {phoneQueue.length > 0 && (
+              <>
+                <h2 className="section-title">Queued from your phone</h2>
+                <VideoGrid videos={phoneQueue} title="Queued from your phone" />
+              </>
+            )}
             {upNext.length > 0 && (
               <>
                 <h2 className="section-title">{queue && nextIndex >= 0 ? 'Up next' : isTouch ? 'Up next' : `More from ${video?.channelTitle}`}</h2>
@@ -599,6 +725,7 @@ export function Watch() {
           </div>
         </div>
       )}
+      {isTouch && remoteOpen && <TvRemote onClose={() => setRemoteOpen(false)} />}
     </div>
   );
 }

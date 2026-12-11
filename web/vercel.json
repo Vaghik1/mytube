@@ -28,6 +28,10 @@
       "destination": "/api/hub?r=history"
     },
     {
+      "source": "/api/saved",
+      "destination": "/api/hub?r=saved"
+    },
+    {
       "source": "/((?!api/|assets/|icon-|favicon).*)",
       "destination": "/index.html"
     }

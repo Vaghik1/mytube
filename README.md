@@ -17,10 +17,19 @@ A YouTube-style app for Google TV, using your own YouTube account.
 - `web/src/styles.css` – look and feel. `web/src/tv.ts` – remote/D-pad behaviour.
 
 ## Remote controls in the player
-OK = play/pause · ◀ ▶ = 10 s · ▼ = details, like, subscribe, up next · Back = leave.
+OK = play/pause · ◀ ▶ = 10 s · ▼ = details, like, subscribe, save, up next · Back = leave.
+
+## Phone as a remote, and Watch later
+On the phone, **Play on TV** sends the video to the TV and opens a remote (pause, ±10 s, next).
+**Queue on TV** adds a video to play after the current one. The TV icon in the phone's top bar
+opens the remote any time. MyTube has to be open on the TV.
+
+**Save** on any video puts it in **Watch later** (first tile in Library). It's one list, kept on
+your MyTube server, so the TV and the phone show the same videos.
 
 ## Limits of the official API
-YouTube does not give outside apps your personal recommendations, watch history or Watch Later.
+YouTube does not give outside apps your personal recommendations, watch history or Watch Later
+(MyTube's Watch later is its own list, not YouTube's).
 "For you" is built from your own signals: your subscriptions, channels you watch and like, your
 imported YouTube history, and ChatGPT's picks. It never uses regional Trending charts.
 
@@ -38,6 +47,8 @@ The repo is public, so move it to a GitHub secret if you ever publish this app f
 - layout rules for TV, phone and tablet, computed with CSS precedence
   (e.g. the phone tab bar must stay full width after a tap)
 - the main screens on TV and phone (player, Home with Live now, sign-in, settings)
+- the phone as a remote (commands in order, quick checks while in use, queue, what's playing)
+  and Watch later (save, remove, the shared list in Library)
 
 Vercel runs them before every deploy (`npm run build`), so a failing test keeps the
 current version live. GitHub Actions runs them on every push too.

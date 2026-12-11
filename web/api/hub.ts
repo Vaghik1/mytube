@@ -630,43 +630,116 @@ async function sync(req: Request) {
   return json({ ok: true, pending: s.picks.filter((p) => p.status === 'new').length });
 }
 
-// ── "Play on TV": the phone leaves a command, the TV picks it up ──
-// Kept in its own tiny file so the TV's frequent checks stay cheap.
-type RemoteCommand = { id: string; videoId: string; start: number; at: number };
-export const REMOTE_TTL_MS = 2 * 60_000; // a command the TV hasn't picked up in 2 minutes is dropped
+// ── Phone as a remote: the phone leaves commands, the TV picks them up ──
+// Kept in their own tiny files so the TV's frequent checks stay cheap.
+export const REMOTE_TYPES = ['open', 'queue', 'toggle', 'play', 'pause', 'seek', 'next', 'hello'] as const;
+type RemoteType = (typeof REMOTE_TYPES)[number];
+type RemoteCommand = { id: string; type: RemoteType; videoId?: string; start?: number; by?: number; at: number };
+/** What the TV is playing, as it last told us. */
+type TvStatus = { videoId?: string; title?: string; channelTitle?: string; playing?: boolean; pos?: number; dur?: number; queued?: number; at: number };
+export const REMOTE_TTL_MS = 2 * 60_000; // a video the TV hasn't picked up in 2 minutes is dropped
+export const CONTROL_TTL_MS = 30_000; // a pause or a skip that old is no use any more
+export const TV_STATUS_TTL_MS = 10 * 60_000;
+const REMOTE_KEEP = 20;
 const REMOTE_PATH = () => PATH().replace(/state\.json$/, 'remote.json');
+const TV_PATH = () => PATH().replace(/state\.json$/, 'remote-tv.json');
 
-async function readRemote(): Promise<RemoteCommand | null> {
+async function readJson<T>(path: string): Promise<T | null> {
   const token = blobToken();
   try {
-    const r = await get(REMOTE_PATH(), { access, useCache: false, ...(token ? { token } : {}) });
+    const r = await get(path, { access, useCache: false, ...(token ? { token } : {}) });
     if (!r || r.statusCode !== 200) return null;
-    return JSON.parse(await new Response(r.stream).text()) as RemoteCommand;
+    return JSON.parse(await new Response(r.stream).text()) as T;
   } catch {
     return null;
   }
 }
+async function writeJson(path: string, data: unknown) {
+  const token = blobToken();
+  await put(path, JSON.stringify(data), {
+    access, addRandomSuffix: false, allowOverwrite: true, contentType: 'application/json', ...(token ? { token } : {}),
+  });
+}
+
+const fresh = (c: RemoteCommand, now: number) =>
+  now - c.at < (c.type === 'open' || c.type === 'queue' ? REMOTE_TTL_MS : CONTROL_TTL_MS);
+
+async function readCommands(): Promise<RemoteCommand[]> {
+  const f = await readJson<{ commands?: RemoteCommand[] } & Partial<RemoteCommand>>(REMOTE_PATH());
+  if (!f) return [];
+  if (Array.isArray(f.commands)) return f.commands;
+  // The file from before the remote: a single "Play on TV" command.
+  return f.id && f.videoId ? [{ id: f.id, type: 'open', videoId: f.videoId, start: f.start || 0, at: f.at || 0 }] : [];
+}
 
 async function remote(req: Request) {
   if (!(await isTvApp(req))) return json({ error: 'unauthorized' }, 401);
+  const now = Date.now();
   if (req.method === 'POST') {
-    const body = (await req.json().catch(() => ({}))) as { videoId?: string; start?: number };
-    const videoId = videoIdFrom(body.videoId);
-    if (!videoId) return json({ error: 'videoId needed' }, 400);
-    const cmd: RemoteCommand = {
-      id: Math.random().toString(36).slice(2, 10),
-      videoId,
-      start: Math.max(0, Math.floor(Number(body.start) || 0)),
-      at: Date.now(),
+    const body = (await req.json().catch(() => ({}))) as {
+      type?: string; videoId?: string; start?: number; by?: number; status?: Partial<TvStatus>;
     };
-    const token = blobToken();
-    await put(REMOTE_PATH(), JSON.stringify(cmd), {
-      access, addRandomSuffix: false, allowOverwrite: true, contentType: 'application/json', ...(token ? { token } : {}),
-    });
+    if (body.status && typeof body.status === 'object') {
+      // The TV saying what it's playing.
+      const st = body.status;
+      const num = (x: unknown) => (Number.isFinite(Number(x)) ? Math.max(0, Math.floor(Number(x))) : undefined);
+      const status: TvStatus = {
+        videoId: videoIdFrom(st.videoId),
+        title: typeof st.title === 'string' ? st.title.slice(0, 200) : undefined,
+        channelTitle: typeof st.channelTitle === 'string' ? st.channelTitle.slice(0, 100) : undefined,
+        playing: !!st.playing,
+        pos: num(st.pos),
+        dur: num(st.dur),
+        queued: num(st.queued),
+        at: now,
+      };
+      await writeJson(TV_PATH(), status);
+      return json({ ok: true });
+    }
+    const type = (body.type || 'open') as RemoteType;
+    if (!REMOTE_TYPES.includes(type)) return json({ error: 'unknown command' }, 400);
+    const cmd: RemoteCommand = { id: Math.random().toString(36).slice(2, 10), type, at: now };
+    if (type === 'open' || type === 'queue') {
+      const videoId = videoIdFrom(body.videoId);
+      if (!videoId) return json({ error: 'videoId needed' }, 400);
+      cmd.videoId = videoId;
+      if (type === 'open') cmd.start = Math.max(0, Math.floor(Number(body.start) || 0));
+    }
+    if (type === 'seek') {
+      const by = Math.round(Number(body.by));
+      if (!by) return json({ error: 'by needed' }, 400);
+      cmd.by = Math.max(-3600, Math.min(3600, by));
+    }
+    const commands = [...(await readCommands()).filter((c) => fresh(c, now)), cmd].slice(-REMOTE_KEEP);
+    await writeJson(REMOTE_PATH(), { commands });
     return json({ ok: true, id: cmd.id });
   }
-  const cmd = await readRemote();
-  return json({ command: cmd && Date.now() - cmd.at < REMOTE_TTL_MS ? cmd : null });
+  const [all, tv] = await Promise.all([readCommands(), readJson<TvStatus>(TV_PATH())]);
+  const commands = all.filter((c) => fresh(c, now));
+  // `command`: the newest video to play, for TVs still running the app from before the remote.
+  const command = [...commands].reverse().find((c) => c.type === 'open') || null;
+  return json({ command, commands, tv: tv && now - tv.at < TV_STATUS_TTL_MS ? tv : null });
+}
+
+// ── Watch later: one list shared by the TV and the phone ──
+type SavedItem = { id: string; at: number };
+export const SAVED_MAX = 500;
+const SAVED_PATH = () => PATH().replace(/state\.json$/, 'saved.json');
+
+async function saved(req: Request) {
+  if (!(await isTvApp(req))) return json({ error: 'unauthorized' }, 401);
+  const f = (await readJson<{ items?: SavedItem[] }>(SAVED_PATH())) || {};
+  let items = Array.isArray(f.items) ? f.items : [];
+  if (req.method === 'POST') {
+    const body = (await req.json().catch(() => ({}))) as { action?: string; videoId?: string };
+    const videoId = videoIdFrom(body.videoId);
+    if (!videoId) return json({ error: 'videoId needed' }, 400);
+    if (body.action !== 'add' && body.action !== 'remove') return json({ error: 'action must be add or remove' }, 400);
+    items = items.filter((w) => w.id !== videoId);
+    if (body.action === 'add') items = [{ id: videoId, at: Date.now() }, ...items].slice(0, SAVED_MAX);
+    await writeJson(SAVED_PATH(), { items });
+  }
+  return json({ items });
 }
 
 // ── Watch history shared by the TV and the phone ──
@@ -747,6 +820,7 @@ async function handle(req: Request) {
     if (route === 'sync') return await sync(req);
     if (route === 'remote') return await remote(req);
     if (route === 'history') return await history(req);
+    if (route === 'saved') return await saved(req);
     return json({ error: 'not found' }, 404);
   } catch (e) {
     return json({ error: (e as Error).message }, 500);

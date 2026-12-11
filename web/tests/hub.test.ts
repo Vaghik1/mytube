@@ -353,6 +353,109 @@ describe('/api/remote ("Play on TV" from the phone)', () => {
   });
 });
 
+describe('/api/remote (the phone as a remote for the TV)', () => {
+  const signedIn = () =>
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ aud: 'client-123', expires_in: '3600' }), { status: 200 })));
+  const req = (init: RequestInit = {}) =>
+    new Request('https://mytube.test/api/hub?r=remote', { ...init, headers: { Authorization: 'Bearer ya29.device' } });
+  const send = (body: unknown) => hub.POST(req({ method: 'POST', body: JSON.stringify(body) }));
+  const read = async () => (await hub.GET(req())).json();
+
+  it('keeps every command in order, so quick presses are not lost', async () => {
+    signedIn();
+    await send({ type: 'toggle' });
+    await send({ type: 'seek', by: 30.4 });
+    await send({ type: 'queue', videoId: 'https://youtu.be/dQw4w9WgXcQ' });
+    const { commands, command } = await read();
+    expect(commands.map((c: { type: string }) => c.type)).toEqual(['toggle', 'seek', 'queue']);
+    expect(commands[1].by).toBe(30);
+    expect(commands[2].videoId).toBe('dQw4w9WgXcQ');
+    expect(new Set(commands.map((c: { id: string }) => c.id)).size).toBe(3);
+    expect(command).toBeNull(); // nothing for older TV apps, which only know "play this video"
+    await send({ videoId: 'dQw4w9WgXcQ', start: 5 });
+    expect((await read()).command).toMatchObject({ type: 'open', videoId: 'dQw4w9WgXcQ', start: 5 });
+  });
+
+  it('drops a pause after 30 seconds but keeps a queued video for 2 minutes', async () => {
+    signedIn();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await send({ type: 'pause' });
+    await send({ type: 'queue', videoId: 'dQw4w9WgXcQ' });
+    vi.setSystemTime(Date.now() + hub.CONTROL_TTL_MS + 1000);
+    expect((await read()).commands.map((c: { type: string }) => c.type)).toEqual(['queue']);
+    vi.useRealTimers();
+  });
+
+  it('still reads the single command saved before the remote existed', async () => {
+    signedIn();
+    const { put } = await import('@vercel/blob');
+    await send({ type: 'hello' }); // creates the file; now replace it with the old shape
+    const file = [...store.keys()].find((k) => k.endsWith('remote.json'))!;
+    await put(file, JSON.stringify({ id: 'old1', videoId: 'dQw4w9WgXcQ', start: 7, at: Date.now() }), {} as never);
+    const { commands } = await read();
+    expect(commands).toEqual([expect.objectContaining({ id: 'old1', type: 'open', videoId: 'dQw4w9WgXcQ', start: 7 })]);
+  });
+
+  it("refuses commands it doesn't know or that miss what they need", async () => {
+    signedIn();
+    expect((await send({ type: 'reboot' })).status).toBe(400);
+    expect((await send({ type: 'seek' })).status).toBe(400);
+    expect((await send({ type: 'queue', videoId: 'nope' })).status).toBe(400);
+  });
+
+  it("the TV says what it's playing; the phone reads it until it's 10 minutes old", async () => {
+    signedIn();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    expect((await read()).tv).toBeNull();
+    await send({ status: { videoId: 'dQw4w9WgXcQ', title: 'Song', playing: true, pos: 61.8, dur: 212, queued: 2 } });
+    const { tv, commands } = await read();
+    expect(tv).toMatchObject({ videoId: 'dQw4w9WgXcQ', title: 'Song', playing: true, pos: 61, dur: 212, queued: 2 });
+    expect(commands).toEqual([]); // a status isn't a command
+    vi.setSystemTime(Date.now() + hub.TV_STATUS_TTL_MS + 1000);
+    expect((await read()).tv).toBeNull();
+    vi.useRealTimers();
+  });
+});
+
+describe('/api/saved (Watch later on TV and phone)', () => {
+  const signedIn = (aud = 'client-123') =>
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ aud, expires_in: '3600' }), { status: 200 })));
+  const req = (init: RequestInit = {}) =>
+    new Request('https://mytube.test/api/hub?r=saved', { ...init, headers: { Authorization: 'Bearer ya29.device' } });
+  const post = async (body: unknown) => hub.POST(req({ method: 'POST', body: JSON.stringify(body) }));
+  const ids = async (res: Response) => ((await res.json()).items as { id: string }[]).map((i) => i.id);
+
+  it('adds videos newest first, moves a re-saved one to the top, and removes', async () => {
+    signedIn();
+    expect(await ids(await hub.GET(req()))).toEqual([]);
+    await post({ action: 'add', videoId: 'aaaaaaaaaaa' });
+    await post({ action: 'add', videoId: 'https://www.youtube.com/watch?v=bbbbbbbbbbb' });
+    expect(await ids(await post({ action: 'add', videoId: 'aaaaaaaaaaa' }))).toEqual(['aaaaaaaaaaa', 'bbbbbbbbbbb']);
+    expect(await ids(await post({ action: 'remove', videoId: 'aaaaaaaaaaa' }))).toEqual(['bbbbbbbbbbb']);
+    expect(await ids(await hub.GET(req()))).toEqual(['bbbbbbbbbbb']);
+  });
+
+  it('keeps at most 500', async () => {
+    signedIn();
+    const { put } = await import('@vercel/blob');
+    await post({ action: 'add', videoId: 'aaaaaaaaaaa' });
+    const file = [...store.keys()].find((k) => k.endsWith('saved.json'))!;
+    const many = Array.from({ length: hub.SAVED_MAX }, (_, i) => ({ id: `v${String(i).padStart(10, '0')}`, at: i }));
+    await put(file, JSON.stringify({ items: many }), {} as never);
+    const res = await ids(await post({ action: 'add', videoId: 'ccccccccccc' }));
+    expect(res).toHaveLength(hub.SAVED_MAX);
+    expect(res[0]).toBe('ccccccccccc');
+  });
+
+  it('needs your sign-in, a real video and add or remove', async () => {
+    signedIn('someone-else');
+    expect((await hub.GET(req())).status).toBe(401);
+    signedIn();
+    expect((await post({ action: 'add', videoId: 'nope' })).status).toBe(400);
+    expect((await post({ action: 'toggle', videoId: 'aaaaaaaaaaa' })).status).toBe(400);
+  });
+});
+
 describe('/api/history (same history on TV and phone)', () => {
   const signedIn = () =>
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ aud: 'client-123', expires_in: '3600' }), { status: 200 })));
