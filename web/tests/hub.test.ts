@@ -71,7 +71,7 @@ describe('MCP connection (ChatGPT plugin)', () => {
     expect((await rpc('notifications/initialized')).status).toBe(202);
   });
 
-  it('lists the five tools with input schemas', async () => {
+  it('lists the seven tools with input schemas', async () => {
     const { tools } = (await rpc('tools/list')).body.result;
     expect(tools.map((t: { name: string }) => t.name)).toEqual([
       'get_viewer_profile',
@@ -79,6 +79,8 @@ describe('MCP connection (ChatGPT plugin)', () => {
       'watch_channel_live',
       'update_viewer_preferences',
       'stop_watching_channel_live',
+      'get_tv_now_playing',
+      'control_tv',
     ]);
     for (const t of tools) expect(t.inputSchema.type).toBe('object');
     expect(tools[0].annotations.readOnlyHint).toBe(true);
@@ -729,5 +731,75 @@ describe("Claude's connector address, made by MyTube", () => {
     expect(fresh).not.toBe(old);
     expect((await callWith(old)).status).toBe(401);
     expect((await callWith(fresh)).status).toBe(200);
+  });
+});
+
+describe('Claude sees and runs the TV', () => {
+  const device = () => vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ aud: 'client-123', expires_in: '3600' }), { status: 200 })));
+  const tvSays = (status: unknown) =>
+    hub.POST(new Request('https://mytube.test/api/hub?r=remote', { method: 'POST', headers: { Authorization: 'Bearer ya29.tv' }, body: JSON.stringify({ status }) }));
+  const tvChecks = async () =>
+    (await hub.GET(new Request('https://mytube.test/api/hub?r=remote', { headers: { Authorization: 'Bearer ya29.tv' } }))).json();
+
+  it('lists the two TV tools', async () => {
+    const names = (await rpc('tools/list')).body.result.tools.map((t: { name: string }) => t.name);
+    expect(names).toEqual(expect.arrayContaining(['get_tv_now_playing', 'control_tv']));
+  });
+
+  it("says when nothing is on", async () => {
+    expect((await tool('get_tv_now_playing', {})).structuredContent.tv_on).toBe(false);
+  });
+
+  it('knows the video and works out the minute from the last report', async () => {
+    device();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-11T20:00:00Z'));
+    await tvSays({ videoId: 'dQw4w9WgXcQ', title: 'Game 12 recap', channelTitle: 'GothamChess', playing: true, pos: 600, dur: 1800 });
+    vi.setSystemTime(new Date('2026-12-11T20:02:05Z'));
+    const now = (await tool('get_tv_now_playing', {})).structuredContent;
+    vi.useRealTimers();
+    expect(now).toMatchObject({
+      tv_on: true,
+      playing: true,
+      position_seconds: 725,
+      position: '12:05',
+      duration: '30:00',
+      video: { id: 'dQw4w9WgXcQ', title: 'Game 12 recap', channel: 'GothamChess', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=725s' },
+    });
+  });
+
+  it('a paused video stays at its minute', async () => {
+    device();
+    await tvSays({ videoId: 'dQw4w9WgXcQ', playing: false, pos: 65, dur: 100 });
+    const now = (await tool('get_tv_now_playing', {})).structuredContent;
+    expect(now.position).toBe('1:05');
+    expect(now.playing).toBe(false);
+  });
+
+  it('plays, queues, pauses and seeks on the TV, which picks the commands up', async () => {
+    device();
+    await tvSays({ videoId: 'aaaaaaaaaaa', playing: true, pos: 1 });
+    const r = (await tool('control_tv', { action: 'play', video: 'https://youtu.be/dQw4w9WgXcQ', start_seconds: 90 })).structuredContent;
+    expect(r).toMatchObject({ sent: true, tv_on: true });
+    await tool('control_tv', { action: 'queue', video: 'bbbbbbbbbbb' });
+    await tool('control_tv', { action: 'seek', seconds: -10 });
+    await tool('control_tv', { action: 'resume' });
+    const { commands } = await tvChecks();
+    expect(commands.map((c: { type: string }) => c.type)).toEqual(['open', 'queue', 'seek', 'play']);
+    expect(commands[0]).toMatchObject({ videoId: 'dQw4w9WgXcQ', start: 90 });
+    expect(commands[2].by).toBe(-10);
+  });
+
+  it('explains a bad request instead of sending it', async () => {
+    const res = await tool('control_tv', { action: 'play' });
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toMatch(/video/);
+    expect((await tool('control_tv', { action: 'dance' })).isError).toBe(true);
+    const off = (await tool('control_tv', { action: 'pause' })).structuredContent;
+    expect(off.tv_on).toBe(false);
+  });
+
+  it('needs the key', async () => {
+    expect((await rpc('tools/call', { name: 'control_tv', arguments: { action: 'pause' } }, null)).status).toBe(401);
   });
 });

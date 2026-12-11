@@ -11,6 +11,9 @@ import {
   REMOTE_ACTIVE_MS,
   remoteActive,
   reportTvStatus,
+  resetTvReport,
+  SEEK_JUMP_S,
+  TV_HEARTBEAT_MS,
   runControl,
   sendRemote,
   sendToTv,
@@ -131,19 +134,28 @@ describe('the phone as a remote', () => {
     expect(f.mock.calls.length - slow).toBe(2);
   });
 
-  it("the TV says what it's playing only while the phone is used as a remote, and not twice the same", async () => {
-    vi.useFakeTimers();
-    const posts: unknown[] = [];
+  it("the TV always says what it's playing, but only on a change, a jump or every few minutes", async () => {
+    resetTvReport();
+    const posts: { status: { pos?: number; playing?: boolean } }[] = [];
     vi.stubGlobal('fetch', vi.fn(async (_u: string, init?: RequestInit) => {
       if (init?.method === 'POST') posts.push(JSON.parse(String(init.body)));
       return new Response(JSON.stringify({ commands: [] }), { status: 200 });
     }));
-    await vi.advanceTimersByTimeAsync(REMOTE_ACTIVE_MS + 1000); // the remote from the test above is long idle
-    await reportTvStatus({ videoId: 'dQw4w9WgXcQ', playing: true, pos: 5 });
-    expect(posts).toEqual([]);
-    await reportTvStatus({ videoId: 'dQw4w9WgXcQ', playing: true, pos: 5 }, true);
-    await reportTvStatus({ videoId: 'dQw4w9WgXcQ', playing: true, pos: 6 }, false);
-    expect(posts).toEqual([{ status: { videoId: 'dQw4w9WgXcQ', playing: true, pos: 5 } }]);
+    const t0 = 1_000_000;
+    const v = { videoId: 'dQw4w9WgXcQ', title: 'A', channelTitle: 'C', playing: true };
+    await reportTvStatus({ ...v, pos: 5 }, false, t0); // new video: sent, with no remote in use
+    await reportTvStatus({ ...v, pos: 15 }, false, t0 + 10_000); // playing on as expected: not sent
+    expect(posts.length).toBe(1);
+    await reportTvStatus({ ...v, pos: 300 }, false, t0 + 12_000); // jumped ahead: sent
+    expect(posts.length).toBe(2);
+    await reportTvStatus({ ...v, playing: false, pos: 301 }, false, t0 + 13_000); // paused: sent
+    await reportTvStatus({ ...v, playing: false, pos: 301 }, false, t0 + TV_HEARTBEAT_MS * 2); // still paused: not sent
+    expect(posts.length).toBe(3);
+    await reportTvStatus({ ...v, pos: 301 }, false, t0 + TV_HEARTBEAT_MS * 2 + 1000); // playing again
+    await reportTvStatus({ ...v, pos: 301 + TV_HEARTBEAT_MS / 1000 }, false, t0 + TV_HEARTBEAT_MS * 3 + 1000); // a heartbeat
+    expect(posts.length).toBe(5);
+    expect(posts[4].status.pos).toBe(301 + TV_HEARTBEAT_MS / 1000);
+    expect(SEEK_JUMP_S).toBeGreaterThan(2);
   });
 
   it('passes controls to the player and keeps the videos queued from the phone in order', () => {

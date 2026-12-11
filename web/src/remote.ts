@@ -67,14 +67,31 @@ export function remoteActive(now = Date.now()) {
   return now - lastCommandAt < REMOTE_ACTIVE_MS;
 }
 
-let lastReport = '';
-/** TV: tell the phone what's playing (only while it's being used as a remote; skips repeats). */
-export async function reportTvStatus(st: Omit<TvStatus, 'at'>, force = false) {
-  if (!force && !remoteActive()) return;
+/** While playing, the TV says where it is at least this often (Claude works out the minute in between). */
+export const TV_HEARTBEAT_MS = 5 * 60_000;
+/** A position this far from where it should be means the viewer jumped (seek), so say so. */
+export const SEEK_JUMP_S = 8;
+let last: { key: string; pos: number; at: number; playing: boolean } | null = null;
+
+/**
+ * TV: say what's playing, so the phone's remote and Claude can see it. Only sends when the video,
+ * play/pause or title changes, after a jump, or every few minutes while playing, to keep storage cheap.
+ */
+export async function reportTvStatus(st: Omit<TvStatus, 'at'>, force = false, now = Date.now()) {
   const key = JSON.stringify({ ...st, pos: undefined });
-  if (!force && key === lastReport) return;
-  lastReport = key;
-  await call({ method: 'POST', body: JSON.stringify({ status: st }) }).catch(() => (lastReport = ''));
+  if (!force && last && last.key === key) {
+    const expected = last.playing ? last.pos + (now - last.at) / 1000 : last.pos;
+    const jumped = st.pos !== undefined && Math.abs(st.pos - expected) > SEEK_JUMP_S;
+    const due = !!st.playing && now - last.at >= TV_HEARTBEAT_MS;
+    if (!jumped && !due) return;
+  }
+  last = { key, pos: st.pos || 0, at: now, playing: !!st.playing };
+  await call({ method: 'POST', body: JSON.stringify({ status: st }) }).catch(() => (last = null));
+}
+
+/** For tests: forget what was last reported. */
+export function resetTvReport() {
+  last = null;
 }
 
 function doneIds(): string[] {
@@ -102,7 +119,7 @@ export function listenForTvCommands(onCommand: (c: RemoteCommand) => void): () =
         if (todo.length) {
           localStorage.setItem(DONE_KEY, JSON.stringify([...done, ...todo.map((c) => c.id)].slice(-DONE_KEEP)));
           lastCommandAt = Date.now();
-          lastReport = ''; // the phone may be waiting to see what's on
+          last = null; // the phone may be waiting to see what's on
           for (const c of todo) if (!stopped) onCommand({ ...c, type: c.type || 'open' });
         }
       } catch {

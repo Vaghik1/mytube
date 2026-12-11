@@ -496,7 +496,7 @@ export function Watch() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // TV: tell the phone's remote what's playing (only while the phone is being used as one).
+  // TV: say what's playing, for the phone's remote and for Claude (reportTvStatus only sends changes).
   const sendStatus = (force = false) => {
     const p = player.current;
     if (!p?.getPlayerState) return;
