@@ -48,7 +48,30 @@ type State = {
   picks: Pick[];
   /** Preferences managed by ChatGPT; applied by the TV/phone app. */
   preferences?: Prefs;
+  /** When ChatGPT (or another automation with the key) last checked in and last sent picks. */
+  assistant?: AssistantLog;
 };
+
+type AssistantLog = { lastSeenAt?: string; lastPicksAt?: string; lastPicksAdded?: number };
+
+/** Notes that the assistant checked in (call before save). */
+function touch(s: State, picksAdded = 0) {
+  const now = new Date().toISOString();
+  s.assistant = { ...s.assistant, lastSeenAt: now };
+  if (picksAdded > 0) Object.assign(s.assistant, { lastPicksAt: now, lastPicksAdded: picksAdded });
+}
+
+const WEEK_MS = 7 * 86400_000;
+
+/** How the assistant is doing: when it last ran, and what happened to its video picks this week. */
+export function assistantStatus(s: State, now = Date.now()) {
+  const week = s.picks.filter((p) => p.type === 'video' && Date.parse(p.addedAt) >= now - WEEK_MS);
+  const count = (st: Pick['status']) => week.filter((p) => p.status === st).length;
+  return {
+    ...s.assistant,
+    week: { sent: week.length, watched: count('watched'), dismissed: count('dismissed'), waiting: count('new') },
+  };
+}
 
 type Prefs = {
   interests: string[];
@@ -210,7 +233,8 @@ async function addPicks(items: PickInput[], source: string) {
     s.picks.unshift(p);
     added.push(p);
   }
-  if (added.length) await save(s);
+  touch(s, added.length);
+  await save(s);
   return { added: added.length, skipped, pending: s.picks.filter((p) => p.status === 'new').length };
 }
 
@@ -249,6 +273,7 @@ async function addLiveWatches(items: LiveInput[], source: string) {
     s.picks.unshift(p);
     added.push(p);
   }
+  touch(s);
   await save(s);
   return {
     added: added.length,
@@ -319,6 +344,7 @@ async function updatePreferences(input: PrefsInput) {
   else if (typeof input.hide_shorts === 'boolean') prefs.hideShorts = input.hide_shorts;
   prefs.updatedAt = new Date().toISOString();
   s.preferences = prefs;
+  touch(s);
   await save(s);
   return { preferences: prefs, notes };
 }
@@ -339,13 +365,18 @@ function viewerSummary(s: State) {
     live_channels_watched: s.picks
       .filter((p) => p.type === 'live_channel' && p.status === 'new')
       .map((p) => ({ channel: p.channel, label: p.title, until: p.until })),
-    your_previous_picks: s.picks.filter((p) => p.type !== 'live_channel').slice(0, 30).map((x) => ({
-      video_id: x.videoId,
-      search: x.query,
-      title: x.title,
-      status: x.status,
-      added: x.addedAt,
-    })),
+    your_previous_picks: s.picks.filter((p) => p.type !== 'live_channel').slice(0, 30).map((x) => {
+      const w = x.videoId ? p?.recent.find((r) => r.id === x.videoId) : undefined;
+      return {
+        video_id: x.videoId,
+        search: x.query,
+        title: x.title,
+        status: x.status,
+        added: x.addedAt,
+        ...(w ? { watched_pct: w.watchedPct, ...(w.liked ? { liked: true } : {}) } : {}),
+      };
+    }),
+    your_picks_this_week: assistantStatus(s).week,
   };
 }
 
@@ -356,7 +387,7 @@ const TOOLS = [
     name: 'get_viewer_profile',
     title: 'Get viewer taste profile',
     description:
-      "Returns what the MyTube viewer likes: favourite channels and topics, recently watched videos with how much they watched, what they disliked, and the picks you already sent (with status new/watched/dismissed). Call this first, then find new YouTube videos they'd enjoy.",
+      "Returns what the MyTube viewer likes: favourite channels and topics, recently watched videos with how much they watched, what they disliked, and the picks you already sent (with status new/watched/dismissed, how much of each was watched and whether it was liked). Call this first, then find new YouTube videos they'd enjoy.",
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
@@ -489,7 +520,7 @@ async function mcp(req: Request, url: URL) {
             ],
           },
           instructions:
-            "MyTube is the viewer's personal YouTube app (TV and phone). MyTube can only afford a few YouTube searches a day, so YOU are its discovery engine. On each run: (1) call get_viewer_profile; (2) search the web for specific, recent, high-quality YouTube videos across the viewer's interests and favourite topics, rotating through different interests each run; (3) call recommend_videos with 5-10 picks (a short reason each), never resending anything already watched or suggested. Your picks are merged with the viewer's subscriptions (about one in three videos). For live events the viewer cares about (major tournaments, premieres), call watch_channel_live with the official broadcaster's channel. With update_viewer_preferences: keep interests as short search phrases of 1-4 words (e.g. 'queen's gambit', 'james webb telescope', never sentences), and for each interest add its 2-3 best YouTube channels as favourite channels, because MyTube follows favourite channels' uploads at almost no cost. Quality over quantity.",
+            "MyTube is the viewer's personal YouTube app (TV and phone). MyTube can only afford a few YouTube searches a day, so YOU are its discovery engine. On each run: (1) call get_viewer_profile; (2) search the web for specific, recent, high-quality YouTube videos across the viewer's interests and favourite topics, rotating through different interests each run; (3) call recommend_videos with 5-10 picks (a short reason each), never resending anything already watched or suggested. Your previous picks show how much of each was watched and whether it was liked: send more like the ones that landed. Your picks are merged with the viewer's subscriptions (about one in three videos). For live events the viewer cares about (major tournaments, premieres), call watch_channel_live with the official broadcaster's channel. With update_viewer_preferences: keep interests as short search phrases of 1-4 words (e.g. 'queen's gambit', 'james webb telescope', never sentences), and for each interest add its 2-3 best YouTube channels as favourite channels, because MyTube follows favourite channels' uploads at almost no cost. Quality over quantity.",
         });
       } else if (method === 'ping') reply({});
       else if (method === 'tools/list') reply({ tools: TOOLS });
@@ -497,7 +528,12 @@ async function mcp(req: Request, url: URL) {
         const name = params?.name;
         const args = params?.arguments || {};
         let result: unknown;
-        if (name === 'get_viewer_profile') result = viewerSummary(await load());
+        if (name === 'get_viewer_profile') {
+          const s = await load();
+          touch(s);
+          await save(s);
+          result = viewerSummary(s);
+        }
         else if (name === 'recommend_videos') result = await addPicks(Array.isArray(args.items) ? args.items : [], 'ChatGPT');
         else if (name === 'watch_channel_live') result = await addLiveWatches(Array.isArray(args.items) ? args.items : [], 'ChatGPT');
         else if (name === 'stop_watching_channel_live') result = await stopLiveWatches(Array.isArray(args.channels) ? args.channels : []);
@@ -529,7 +565,12 @@ async function picks(req: Request, url: URL) {
     const all = url.searchParams.get('all') === '1';
     const now = new Date().toISOString();
     const visible = s.picks.filter((p) => all || (p.status === 'new' && !(p.until && p.until < now)));
-    return json({ picks: visible, preferences: s.preferences ?? emptyPrefs(), profile: key ? viewerSummary(s) : undefined });
+    return json({
+      picks: visible,
+      preferences: s.preferences ?? emptyPrefs(),
+      assistant: assistantStatus(s),
+      profile: key ? viewerSummary(s) : undefined,
+    });
   }
   if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
   const body = (await req.json().catch(() => ({}))) as { action?: string; id?: string; videoId?: string; items?: PickInput[] } & PickInput;

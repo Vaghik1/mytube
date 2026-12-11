@@ -388,3 +388,76 @@ describe('/api/history (same history on TV and phone)', () => {
     expect((await post({ items: [] })).status).toBe(401);
   });
 });
+
+describe("assistant status (is ChatGPT's hourly run working?)", () => {
+  const tv = () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ aud: 'client-123', expires_in: '3600' }), { status: 200 })));
+    return (r: string, init: RequestInit = {}) =>
+      new Request(`https://mytube.test/api/hub?r=${r}`, { ...init, headers: { Authorization: 'Bearer ya29.tv-token' } });
+  };
+
+  it('records when ChatGPT checks in, and when it last sent picks', async () => {
+    await tool('get_viewer_profile', {});
+    const req = tv();
+    let a = (await (await hub.GET(req('picks'))).json()).assistant;
+    expect(a.lastSeenAt).toBeTruthy();
+    expect(a.lastPicksAt).toBeUndefined();
+    expect(a.week).toEqual({ sent: 0, watched: 0, dismissed: 0, waiting: 0 });
+
+    await tool('recommend_videos', { items: [{ url: 'aaaaaaaaaaa' }, { url: 'bbbbbbbbbbb' }] });
+    a = (await (await hub.GET(req('picks'))).json()).assistant;
+    expect(a.lastPicksAt).toBeTruthy();
+    expect(a.lastPicksAdded).toBe(2);
+    expect(a.week.sent).toBe(2);
+  });
+
+  it('a run that sends only repeats counts as a check-in, not as new picks', async () => {
+    await tool('recommend_videos', { items: [{ url: 'aaaaaaaaaaa' }] });
+    const req = tv();
+    const first = (await (await hub.GET(req('picks'))).json()).assistant;
+    await new Promise((r) => setTimeout(r, 5));
+    await tool('recommend_videos', { items: [{ url: 'aaaaaaaaaaa' }] });
+    const a = (await (await hub.GET(req('picks'))).json()).assistant;
+    expect(a.lastPicksAt).toBe(first.lastPicksAt);
+    expect(a.lastPicksAdded).toBe(1);
+    expect(a.lastSeenAt > first.lastPicksAt).toBe(true);
+  });
+
+  it("counts this week's picks by what happened to them and tells ChatGPT how much was watched", async () => {
+    await tool('recommend_videos', { items: [{ url: 'aaaaaaaaaaa' }, { url: 'bbbbbbbbbbb' }, { url: 'ccccccccccc' }] });
+    const req = tv();
+    await hub.POST(
+      req('sync', {
+        method: 'POST',
+        body: JSON.stringify({
+          watches: 2,
+          recent: [
+            { id: 'aaaaaaaaaaa', title: 'A', channel: 'X', watchedPct: 85, liked: true, at: new Date().toISOString() },
+            { id: 'bbbbbbbbbbb', title: 'B', channel: 'X', watchedPct: 5, notInterested: true, at: new Date().toISOString() },
+          ],
+        }),
+      }),
+    );
+    const a = (await (await hub.GET(req('picks'))).json()).assistant;
+    expect(a.week).toEqual({ sent: 3, watched: 1, dismissed: 1, waiting: 1 });
+
+    const p = (await tool('get_viewer_profile', {})).structuredContent;
+    const byId = Object.fromEntries(p.your_previous_picks.map((x: { video_id: string }) => [x.video_id, x]));
+    expect(byId.aaaaaaaaaaa).toMatchObject({ status: 'watched', watched_pct: 85, liked: true });
+    expect(byId.bbbbbbbbbbb).toMatchObject({ status: 'dismissed', watched_pct: 5 });
+    expect(byId.ccccccccccc.watched_pct).toBeUndefined();
+    expect(p.your_picks_this_week).toEqual({ sent: 3, watched: 1, dismissed: 1, waiting: 1 });
+  });
+
+  it('leaves picks older than a week out of the counts', () => {
+    const old = new Date(Date.now() - 8 * 86400_000).toISOString();
+    const st = hub.assistantStatus({
+      picks: [
+        { id: '1', type: 'video', videoId: 'aaaaaaaaaaa', source: 'x', addedAt: old, status: 'watched' },
+        { id: '2', type: 'video', videoId: 'bbbbbbbbbbb', source: 'x', addedAt: new Date().toISOString(), status: 'new' },
+        { id: '3', type: 'live_channel', channel: '@x', source: 'x', addedAt: new Date().toISOString(), status: 'new' },
+      ],
+    });
+    expect(st.week).toEqual({ sent: 1, watched: 0, dismissed: 0, waiting: 1 });
+  });
+});

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { getLiveNow, getPicks } from '../src/agent';
+import { describeAssistant, getLiveNow, getPicks, loadAssistantStatus } from '../src/agent';
 import { loadRemotePrefs, saveRemotePrefs } from '../src/config';
 import { calls, mockYouTube, signIn, ytVideo } from './youtube-mock';
 
@@ -49,5 +49,50 @@ describe('live topics', () => {
     const f = mockYouTube({ ...base, search: () => ({ items: [] }), videos: () => ({ items: [] }) }, { '/api/picks': () => ({ picks: [] }) });
     await getLiveNow(true);
     expect(calls(f, 'search')).toHaveLength(3);
+  });
+});
+
+describe("ChatGPT's status in Settings", () => {
+  const ago = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
+
+  it('keeps the status that comes with the picks', async () => {
+    mockYouTube(base, { '/api/picks': () => ({ picks: [], assistant: { lastPicksAt: ago(1), lastPicksAdded: 6 } }) });
+    await getPicks(true);
+    expect(loadAssistantStatus()).toMatchObject({ lastPicksAdded: 6 });
+  });
+
+  it('shows nothing before the status has been fetched', () => {
+    expect(describeAssistant(undefined)).toBeNull();
+  });
+
+  it('says when picks last came and how this week went, without a warning', () => {
+    const d = describeAssistant({
+      lastSeenAt: ago(1),
+      lastPicksAt: ago(1),
+      lastPicksAdded: 7,
+      week: { sent: 30, watched: 11, dismissed: 4, waiting: 15 },
+    })!;
+    expect(d.lines).toEqual([
+      'ChatGPT last sent picks 1 hour ago (7 videos).',
+      'Last 7 days: 30 picks, 11 watched, 4 turned down, 15 not watched yet.',
+    ]);
+    expect(d.warning).toBeUndefined();
+  });
+
+  it('warns after 2 hours without new picks', () => {
+    const d = describeAssistant({ lastSeenAt: ago(3), lastPicksAt: ago(3) })!;
+    expect(d.warning).toMatch(/No new picks for over 2 hours/);
+    expect(d.warning).not.toMatch(/checked in/);
+  });
+
+  it("says when ChatGPT checked in but found nothing new", () => {
+    const d = describeAssistant({ lastSeenAt: ago(0.5), lastPicksAt: ago(5) })!;
+    expect(d.warning).toMatch(/checked in 30 minutes ago but sent nothing new/);
+  });
+
+  it('suggests setting up the task when ChatGPT has never sent picks', () => {
+    const d = describeAssistant({ week: { sent: 0, watched: 0, dismissed: 0, waiting: 0 } })!;
+    expect(d.lines).toEqual(["ChatGPT hasn't sent any picks yet."]);
+    expect(d.warning).toMatch(/Set up ChatGPT's hourly task/);
   });
 });

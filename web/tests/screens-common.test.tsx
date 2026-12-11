@@ -144,8 +144,21 @@ describe('Settings', () => {
     expect(screen.getByText(/Shorts: hidden/)).toBeTruthy();
     fireEvent.click(screen.getByText('Reset ChatGPT preferences'));
     await waitFor(() => expect(screen.queryByText(/Interests:/)).toBeNull());
-    expect(JSON.parse((f.mock.calls[0][1] as RequestInit).body as string).action).toBe('reset_preferences');
+    const post = f.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === 'POST')!;
+    expect(JSON.parse((post[1] as RequestInit).body as string).action).toBe('reset_preferences');
     expect(loadRemotePrefs().interests).toEqual([]);
+  });
+
+  it("shows when ChatGPT last sent picks, and warns when they stop coming", async () => {
+    signIn();
+    const at = new Date(Date.now() - 3 * 3600_000).toISOString();
+    mockYouTube({}, {
+      '/api/picks': () => ({ picks: [], preferences: {}, assistant: { lastSeenAt: at, lastPicksAt: at, lastPicksAdded: 5, week: { sent: 12, watched: 4, dismissed: 1, waiting: 7 } } }),
+    });
+    inRouter(<Settings />);
+    expect(await screen.findByText('ChatGPT last sent picks 3 hours ago (5 videos).')).toBeTruthy();
+    expect(screen.getByText('Last 7 days: 12 picks, 4 watched, 1 turned down, 7 not watched yet.')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toMatch(/No new picks for over 2 hours/);
   });
 
   it('has no region / category settings any more', () => {

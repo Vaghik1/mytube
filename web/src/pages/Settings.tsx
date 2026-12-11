@@ -1,10 +1,10 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { clearCache } from '../api';
 import { signOut } from '../auth';
 import { loadRemotePrefs, defaultSettings, loadSettings, saveSettings, type Settings as S } from '../config';
 import { android, isTouch } from '../tv';
 import { buildProfile, clearHistory } from '../history';
-import { resetAssistantPrefs } from '../agent';
+import { describeAssistant, getPicks, loadAssistantStatus, resetAssistantPrefs } from '../agent';
 import { clearHistoryEverywhere, syncSoon } from '../historySync';
 import { importTakeoutFile } from '../ytImport';
 import { canSelfUpdate, checkForUpdate, installUpdate, installedVersion, useUpdate } from '../update';
@@ -99,6 +99,17 @@ export function Settings() {
   const [s, setS] = useState<S>(loadSettings);
   const [profile, setProfile] = useState(buildProfile);
   const [remote, setRemote] = useState(loadRemotePrefs);
+  const [assistant, setAssistant] = useState(loadAssistantStatus);
+  useEffect(() => {
+    let live = true;
+    getPicks(true)
+      .then(() => live && (setAssistant(loadAssistantStatus()), setRemote(loadRemotePrefs())))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  const status = describeAssistant(assistant);
   const update = (patch: Partial<S>) => {
     const next = { ...s, ...patch };
     setS(next);
@@ -176,6 +187,16 @@ export function Settings() {
       <YouTubeImport onDone={() => setProfile(buildProfile())} />
 
       <h2 className="section-title">Set by ChatGPT</h2>
+      {status?.lines.map((line) => (
+        <p key={line} className="muted assistant-status">
+          {line}
+        </p>
+      ))}
+      {status?.warning && (
+        <p className="assistant-warning" role="alert">
+          {status.warning}
+        </p>
+      )}
       {[
         ['Interests', remote.interests],
         ['Favourite channels', remote.favoriteChannels],

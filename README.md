@@ -21,7 +21,8 @@ OK = play/pause · ◀ ▶ = 10 s · ▼ = details, like, subscribe, up next · 
 
 ## Limits of the official API
 YouTube does not give outside apps your personal recommendations, watch history or Watch Later.
-"For you" is built from your subscriptions' latest uploads mixed with Trending.
+"For you" is built from your own signals: your subscriptions, channels you watch and like, your
+imported YouTube history, and ChatGPT's picks. It never uses regional Trending charts.
 
 Note: `android/keystore/mytube.jks` signs the APK so updates install over the old version.
 The repo is public, so move it to a GitHub secret if you ever publish this app for others.
@@ -32,7 +33,8 @@ The repo is public, so move it to a GitHub secret if you ever publish this app f
 - YouTube API handling (batching, filters, region fallback, quota errors)
 - sign-in token refresh and sign-out
 - remote-control navigation and Back, phone vs TV detection
-- the assistant hub: MCP tools, picks, live channels, sync, auth, storage
+- the assistant hub: MCP tools, picks, live channels, sync, auth, storage, and the ChatGPT
+  status in Settings (last picks, this week's results, a warning after 2 hours without picks)
 - layout rules for TV, phone and tablet, computed with CSS precedence
   (e.g. the phone tab bar must stay full width after a tap)
 - the main screens on TV and phone (player, Home with Live now, sign-in, settings)

@@ -3,6 +3,7 @@ import { getAccessToken } from './auth';
 import { applyFilters, cachedLiveSearch, channelsUploads, getSubscriptionFeed, getVideos, resolveChannelId, type Video } from './api';
 import { effectiveSettings, loadRemotePrefs, saveRemotePrefs, type RemotePrefs } from './config';
 import { buildProfile, loadHistory, seenIds } from './history';
+import { timeAgo } from './util';
 
 export type AgentPick = {
   id: string;
@@ -75,7 +76,53 @@ export async function getPicks(fresh = false): Promise<AgentPick[]> {
   const data = await hub('/api/picks');
   picksCache = { t: Date.now(), v: data.picks || [] };
   if (data.preferences) saveRemotePrefs(data.preferences);
+  if (data.assistant) localStorage.setItem(STATUS_KEY, JSON.stringify(data.assistant));
   return picksCache.v;
+}
+
+// ── Is ChatGPT's hourly run working? ───────────────────────
+
+export type AssistantStatus = {
+  lastSeenAt?: string;
+  lastPicksAt?: string;
+  lastPicksAdded?: number;
+  week?: { sent: number; watched: number; dismissed: number; waiting: number };
+};
+
+const STATUS_KEY = 'mytube.agent.status';
+/** ChatGPT runs hourly, so no picks for this long means its task has probably stopped. */
+export const PICKS_STALE_MS = 2 * 3600_000;
+
+/** The assistant's status as last fetched with the picks (undefined if never fetched). */
+export function loadAssistantStatus(): AssistantStatus | undefined {
+  try {
+    return JSON.parse(localStorage.getItem(STATUS_KEY) || 'null') || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The lines Settings shows about ChatGPT's picks; warn when none have come in for over 2 hours. */
+export function describeAssistant(st: AssistantStatus | undefined, now = Date.now()) {
+  if (!st) return null;
+  const lastPicks = st.lastPicksAt ? Date.parse(st.lastPicksAt) : 0;
+  const lastSeen = st.lastSeenAt ? Date.parse(st.lastSeenAt) : 0;
+  const warn = !lastPicks || now - lastPicks > PICKS_STALE_MS;
+  const lines = [
+    lastPicks
+      ? `ChatGPT last sent picks ${timeAgo(st.lastPicksAt!)}${st.lastPicksAdded ? ` (${st.lastPicksAdded} videos)` : ''}.`
+      : "ChatGPT hasn't sent any picks yet.",
+  ];
+  if (st.week && st.week.sent)
+    lines.push(`Last 7 days: ${st.week.sent} picks, ${st.week.watched} watched, ${st.week.dismissed} turned down, ${st.week.waiting} not watched yet.`);
+  let warning: string | undefined;
+  if (warn) {
+    const seen = lastSeen > lastPicks ? ` It last checked in ${timeAgo(st.lastSeenAt!)} but sent nothing new.` : '';
+    warning = lastPicks
+      ? `No new picks for over 2 hours: check that ChatGPT's hourly task is still running.${seen}`
+      : `Set up ChatGPT's hourly task to get picks here.${seen}`;
+  }
+  return { lines, warning };
 }
 
 /** Video picks with full details; each video carries ChatGPT's reason as `note`. */
