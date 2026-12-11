@@ -17,15 +17,12 @@ android {
     }
 
     // Same key on every build, so new APKs install over the old one.
-    // The key is not in the repo: the GitHub workflow restores it from secrets
-    // (MYTUBE_KEYSTORE_BASE64, MYTUBE_KEYSTORE_PASSWORD, MYTUBE_KEY_PASSWORD).
     signingConfigs {
         release {
-            def keystore = System.getenv('MYTUBE_KEYSTORE_FILE')
-            storeFile keystore ? file(keystore) : null
-            storePassword System.getenv('MYTUBE_KEYSTORE_PASSWORD')
-            keyAlias System.getenv('MYTUBE_KEY_ALIAS') ?: 'mytube'
-            keyPassword System.getenv('MYTUBE_KEY_PASSWORD')
+            storeFile file('../keystore/mytube.jks')
+            storePassword 'mytube-tv'
+            keyAlias 'mytube'
+            keyPassword 'mytube-tv'
         }
     }
 
