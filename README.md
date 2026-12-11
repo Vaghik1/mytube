@@ -37,12 +37,15 @@ Only the YouTube account that first opens that part of Settings sees the address
 Each assistant sees its own earlier picks (and how they went) plus the other's, so they don't
 send the same video twice. Settings shows when each one last sent picks.
 
-## Ask Claude about the TV
-The connector also has `get_tv_now_playing` and `control_tv`. In Claude (or ChatGPT) you can ask
-"who's that player?" or "what opening is this?" and it sees the video on the TV and the minute you're
-at. Ask "put the best explainer of today's news on the TV" and it finds one and plays it; it can also
-queue, pause, resume, skip and jump. The TV says what it's playing when the video, play/pause or
-position jumps change, and every 5 minutes while playing; the minute in between is worked out.
+## Ask Claude about what you're watching
+The connector also has `get_now_playing` and `control_player`, for the TV and the phone. In Claude
+(or ChatGPT) you can ask "who's that player?" or "what opening is this?" and it sees the video and the
+minute you're at on whichever screen you're watching. Ask "put the best explainer of today's news on
+the TV" and it finds one and plays it; it can also queue, pause, resume, skip and jump. Without "on
+the TV" or "on my phone", it uses the screen you're watching on (the TV if neither is playing).
+Each screen says what it's playing when the video, play/pause or position jumps change, and every
+5 minutes while playing; the minute in between is worked out. The phone checks for Claude's
+commands every 15 seconds while MyTube is open on it.
 
 ## Limits of the official API
 YouTube does not give outside apps your personal recommendations, watch history or Watch Later

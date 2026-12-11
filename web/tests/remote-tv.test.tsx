@@ -73,7 +73,7 @@ describe('TV: the phone as a remote', () => {
     openPlayer();
     await waitFor(() => expect(players).toHaveLength(1));
     act(() => addToTvQueue('old1'));
-    expect(await screen.findByText(/Queued from your phone \(1 waiting\)/)).toBeTruthy();
+    expect(await screen.findByText(/Added to Queued next \(1 waiting\)/)).toBeTruthy();
     act(() => void runControl({ type: 'next' }));
     await waitFor(() => expect(players[0].calls).toContain('load:old1'));
     expect(queuedFromPhone()).toEqual([]);
@@ -92,7 +92,7 @@ describe('TV: the phone as a remote', () => {
   it("tells the phone what's playing once the phone has sent a command", async () => {
     const players = installFakePlayer();
     commands = [{ id: `hello-${Date.now()}`, type: 'hello', at: Date.now() }];
-    const stop = listenForTvCommands(() => {});
+    const stop = listenForTvCommands(() => {}, 'tv');
     openPlayer();
     await waitFor(() => expect(players).toHaveLength(1));
     await waitFor(() => expect(posts.some((p) => p.body.status?.videoId === 'live1')).toBe(true), { timeout: 2500 });

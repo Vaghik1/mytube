@@ -55,7 +55,7 @@ describe('Play on TV', () => {
     vi.useFakeTimers();
     const f = server({ id: 'c1', videoId: 'dQw4w9WgXcQ', start: 10, at: Date.now() });
     const got: string[] = [];
-    stop = listenForTvCommands((c) => got.push(c.videoId));
+    stop = listenForTvCommands((c) => got.push(c.videoId), 'tv');
     await vi.advanceTimersByTimeAsync(10);
     expect(got).toEqual(['dQw4w9WgXcQ']);
     await vi.advanceTimersByTimeAsync(POLL_MS * 3);
@@ -67,7 +67,7 @@ describe('Play on TV', () => {
     vi.useFakeTimers();
     const f = server(null);
     Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
-    stop = listenForTvCommands(() => {});
+    stop = listenForTvCommands(() => {}, 'tv');
     await vi.advanceTimersByTimeAsync(POLL_MS * 3);
     expect(f).not.toHaveBeenCalled();
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
@@ -101,7 +101,7 @@ describe('the phone as a remote', () => {
     ];
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ commands: list }), { status: 200 })));
     const got: string[] = [];
-    stop = listenForTvCommands((c) => got.push(`${c.type}${c.by ?? ''}`));
+    stop = listenForTvCommands((c) => got.push(`${c.type}${c.by ?? ''}`), 'tv');
     await vi.advanceTimersByTimeAsync(10);
     list.push({ id: 'c', type: 'next', at: now });
     await vi.advanceTimersByTimeAsync(POLL_MS);
@@ -109,7 +109,7 @@ describe('the phone as a remote', () => {
     stop();
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ command: { id: 'old', videoId: 'dQw4w9WgXcQ', start: 3, at: now } }), { status: 200 })));
     const old: unknown[] = [];
-    stop = listenForTvCommands((c) => old.push(c));
+    stop = listenForTvCommands((c) => old.push(c), 'tv');
     await vi.advanceTimersByTimeAsync(10);
     expect(old).toEqual([expect.objectContaining({ type: 'open', videoId: 'dQw4w9WgXcQ' })]);
   });
@@ -121,7 +121,7 @@ describe('the phone as a remote', () => {
       new Response(JSON.stringify({ commands: n++ === 0 ? [{ id: `x${Date.now()}`, type: 'hello', at: Date.now() }] : [] }), { status: 200 }),
     );
     vi.stubGlobal('fetch', f);
-    stop = listenForTvCommands(() => {});
+    stop = listenForTvCommands(() => {}, 'tv');
     await vi.advanceTimersByTimeAsync(10);
     expect(remoteActive()).toBe(true);
     const before = f.mock.calls.length;

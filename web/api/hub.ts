@@ -602,18 +602,18 @@ const TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
-    name: 'get_tv_now_playing',
-    title: "See what's playing on the TV",
+    name: 'get_now_playing',
+    title: "See what's playing on the TV or phone",
     description:
-      "What MyTube is playing on the viewer's TV right now: the video, its channel, whether it's playing or paused, and the current position (e.g. 12:34). Use it when the viewer asks about what they're watching (\"who is this?\", \"what opening is this?\", \"what did he just say?\"): look the video up at that minute (its title, description, chapters, transcript or coverage on the web) to answer.",
+      "What MyTube is playing right now on the viewer's TV and on their phone: the video, its channel, whether it's playing or paused, and the current position (e.g. 12:34). watching_on says which screen they're using. Use it when the viewer asks about what they're watching (\"who is this?\", \"what opening is this?\", \"what did he just say?\"): look the video up at that minute (its title, description, chapters, transcript or coverage on the web) to answer.",
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
-    name: 'control_tv',
-    title: 'Play, queue, pause or seek on the TV',
+    name: 'control_player',
+    title: 'Play, queue, pause or seek on the TV or phone',
     description:
-      "Controls MyTube on the viewer's TV. Only use it when the viewer asks you to. Actions: play (start a video now; needs video, optional start_seconds), queue (add a video to play next; needs video), pause, resume, toggle, seek (jump by seconds, e.g. 30 or -10), next (skip to the next video). video is a YouTube link or id. To find something to play, search the web for the best YouTube video first.",
+      "Controls MyTube on the viewer's TV or phone. Only use it when the viewer asks you to. Actions: play (start a video now; needs video, optional start_seconds), queue (add a video to play next; needs video), pause, resume, toggle, seek (jump by seconds, e.g. 30 or -10), next (skip to the next video). video is a YouTube link or id. screen: 'tv', 'phone', or 'auto' (default: the screen they're watching on, else the TV); use 'tv' when they say \"on the TV\". To find something to play, search the web for the best YouTube video first.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -621,6 +621,7 @@ const TOOLS = [
         video: { type: 'string', description: 'YouTube link or video id (for play and queue)' },
         start_seconds: { type: 'integer', minimum: 0, description: 'Where to start (for play)' },
         seconds: { type: 'integer', description: 'How far to jump, negative to go back (for seek)' },
+        screen: { type: 'string', enum: ['auto', 'tv', 'phone'] },
       },
       required: ['action'],
       additionalProperties: false,
@@ -653,14 +654,14 @@ async function mcp(req: Request, url: URL) {
           serverInfo: {
             name: 'mytube',
             title: 'MyTube TV',
-            version: '1.2.0',
+            version: '1.3.0',
             icons: [
               { src: `${url.origin}/icon-512.png`, mimeType: 'image/png', sizes: ['512x512'] },
               { src: `${url.origin}/icon-192.png`, mimeType: 'image/png', sizes: ['192x192'] },
             ],
           },
           instructions:
-            "MyTube is the viewer's personal YouTube app (TV and phone). MyTube can only afford a few YouTube searches a day, so YOU are its discovery engine. On each run: (1) call get_viewer_profile; (2) search the web for specific, recent, high-quality YouTube videos across the viewer's interests and favourite topics, rotating through different interests each run; (3) call recommend_videos with 5-10 picks (a short reason each), never resending anything already watched or suggested (another assistant may send picks too: other_assistants_picks lists them). Your previous picks show how much of each was watched and whether it was liked: send more like the ones that landed. Your picks are merged with the viewer's subscriptions (about one in three videos). For live events the viewer cares about (major tournaments, premieres), call watch_channel_live with the official broadcaster's channel. With update_viewer_preferences: keep interests as short search phrases of 1-4 words (e.g. 'queen's gambit', 'james webb telescope', never sentences), and for each interest add its 2-3 best YouTube channels as favourite channels, because MyTube follows favourite channels' uploads at almost no cost. Quality over quantity. When the viewer talks to you about what's on their TV, call get_tv_now_playing; when they ask you to put something on, pause or skip, use control_tv.",
+            "MyTube is the viewer's personal YouTube app (TV and phone). MyTube can only afford a few YouTube searches a day, so YOU are its discovery engine. On each run: (1) call get_viewer_profile; (2) search the web for specific, recent, high-quality YouTube videos across the viewer's interests and favourite topics, rotating through different interests each run; (3) call recommend_videos with 5-10 picks (a short reason each), never resending anything already watched or suggested (another assistant may send picks too: other_assistants_picks lists them). Your previous picks show how much of each was watched and whether it was liked: send more like the ones that landed. Your picks are merged with the viewer's subscriptions (about one in three videos). For live events the viewer cares about (major tournaments, premieres), call watch_channel_live with the official broadcaster's channel. With update_viewer_preferences: keep interests as short search phrases of 1-4 words (e.g. 'queen's gambit', 'james webb telescope', never sentences), and for each interest add its 2-3 best YouTube channels as favourite channels, because MyTube follows favourite channels' uploads at almost no cost. Quality over quantity. When the viewer talks to you about what they're watching (on the TV or the phone), call get_now_playing; when they ask you to put something on, pause or skip, use control_player.",
         });
       } else if (method === 'ping') reply({});
       else if (method === 'tools/list') reply({ tools: TOOLS });
@@ -678,8 +679,13 @@ async function mcp(req: Request, url: URL) {
         else if (name === 'watch_channel_live') result = await addLiveWatches(Array.isArray(args.items) ? args.items : [], who);
         else if (name === 'stop_watching_channel_live') result = await stopLiveWatches(Array.isArray(args.channels) ? args.channels : []);
         else if (name === 'update_viewer_preferences') result = await updatePreferences(args, who);
-        else if (name === 'get_tv_now_playing') result = await nowPlaying();
-        else if (name === 'control_tv') result = await controlTv(args);
+        else if (name === 'get_now_playing') result = await nowPlaying();
+        else if (name === 'control_player') result = await controlPlayer(args);
+        // The first names, from when only the TV could be seen (a chat may still have them).
+        else if (name === 'get_tv_now_playing') {
+          const n = await nowPlaying();
+          result = n.tv ? { tv_on: true, ...n.tv } : { tv_on: false, note: "Nothing is playing in MyTube on the TV right now (or it hasn't been open in the last 10 minutes)." };
+        } else if (name === 'control_tv') result = await controlPlayer(args, 'tv');
         else {
           fail(-32602, `Unknown tool: ${name}`);
           continue;
@@ -784,8 +790,12 @@ export const REMOTE_TTL_MS = 2 * 60_000; // a video the TV hasn't picked up in 2
 export const CONTROL_TTL_MS = 30_000; // a pause or a skip that old is no use any more
 export const TV_STATUS_TTL_MS = 10 * 60_000;
 const REMOTE_KEEP = 20;
-const REMOTE_PATH = () => PATH().replace(/state\.json$/, 'remote.json');
-const TV_PATH = () => PATH().replace(/state\.json$/, 'remote-tv.json');
+/** The screens Claude can see and control. The TV's files keep their old names. */
+type Screen = 'tv' | 'phone';
+const SCREENS: Screen[] = ['tv', 'phone'];
+const REMOTE_PATH = (d: Screen = 'tv') => PATH().replace(/state\.json$/, d === 'tv' ? 'remote.json' : 'remote-phone.json');
+const TV_PATH = (d: Screen = 'tv') => PATH().replace(/state\.json$/, d === 'tv' ? 'remote-tv.json' : 'remote-phone-status.json');
+const screenOf = (url: URL): Screen => (url.searchParams.get('device') === 'phone' ? 'phone' : 'tv');
 
 async function readJson<T>(path: string): Promise<T | null> {
   const token = blobToken();
@@ -807,8 +817,8 @@ async function writeJson(path: string, data: unknown) {
 const fresh = (c: RemoteCommand, now: number) =>
   now - c.at < (c.type === 'open' || c.type === 'queue' ? REMOTE_TTL_MS : CONTROL_TTL_MS);
 
-async function readCommands(): Promise<RemoteCommand[]> {
-  const f = await readJson<{ commands?: RemoteCommand[] } & Partial<RemoteCommand>>(REMOTE_PATH());
+async function readCommands(d: Screen = 'tv'): Promise<RemoteCommand[]> {
+  const f = await readJson<{ commands?: RemoteCommand[] } & Partial<RemoteCommand>>(REMOTE_PATH(d));
   if (!f) return [];
   if (Array.isArray(f.commands)) return f.commands;
   // The file from before the remote: a single "Play on TV" command.
@@ -816,7 +826,7 @@ async function readCommands(): Promise<RemoteCommand[]> {
 }
 
 /** Leaves a command for the TV (from the phone or an assistant). */
-async function pushCommand(body: { type?: string; videoId?: string; start?: number; by?: number }): Promise<{ id: string } | { error: string }> {
+async function pushCommand(body: { type?: string; videoId?: string; start?: number; by?: number }, d: Screen = 'tv'): Promise<{ id: string } | { error: string }> {
   const now = Date.now();
   const type = (body.type || 'open') as RemoteType;
   if (!REMOTE_TYPES.includes(type)) return { error: 'unknown command' };
@@ -832,8 +842,8 @@ async function pushCommand(body: { type?: string; videoId?: string; start?: numb
     if (!by) return { error: 'by needed' };
     cmd.by = Math.max(-3600, Math.min(3600, by));
   }
-  const commands = [...(await readCommands()).filter((c) => fresh(c, now)), cmd].slice(-REMOTE_KEEP);
-  await writeJson(REMOTE_PATH(), { commands });
+  const commands = [...(await readCommands(d)).filter((c) => fresh(c, now)), cmd].slice(-REMOTE_KEEP);
+  await writeJson(REMOTE_PATH(d), { commands });
   return { id: cmd.id };
 }
 
@@ -842,16 +852,13 @@ const clock = (sec: number) => {
   return `${h ? `${h}:${String(m).padStart(2, '0')}` : m}:${String(x).padStart(2, '0')}`;
 };
 
-/** What the TV is playing, for an assistant: the position is worked out from the TV's last report. */
-export async function nowPlaying(now = Date.now()) {
-  const tv = await readJson<TvStatus>(TV_PATH());
-  if (!tv || now - tv.at >= TV_STATUS_TTL_MS || !tv.videoId) {
-    return { tv_on: false, note: "Nothing is playing in MyTube on the TV right now (or it hasn't been open in the last 10 minutes)." };
-  }
+/** What one screen is playing, for an assistant: the position is worked out from its last report. */
+async function playingOn(d: Screen, now: number) {
+  const tv = await readJson<TvStatus>(TV_PATH(d));
+  if (!tv || now - tv.at >= TV_STATUS_TTL_MS || !tv.videoId) return null;
   const moved = tv.playing ? Math.floor((now - tv.at) / 1000) : 0;
   const pos = Math.min(tv.dur || Infinity, (tv.pos || 0) + moved);
   return {
-    tv_on: true,
     playing: !!tv.playing,
     video: {
       id: tv.videoId,
@@ -863,31 +870,55 @@ export async function nowPlaying(now = Date.now()) {
     position: clock(pos),
     duration_seconds: tv.dur || undefined,
     duration: tv.dur ? clock(tv.dur) : undefined,
-    queued_from_phone: tv.queued || 0,
+    queued: tv.queued || 0,
     reported_seconds_ago: Math.floor((now - tv.at) / 1000),
+    at: tv.at,
   };
 }
 
-/** An assistant playing, queueing, pausing or seeking on the TV. */
-async function controlTv(args: { action?: string; video?: string; start_seconds?: number; seconds?: number }) {
+/** What the TV and the phone are playing, and which one the viewer is watching on. */
+export async function nowPlaying(now = Date.now()) {
+  const [tv, phone] = await Promise.all(SCREENS.map((d) => playingOn(d, now)));
+  // Watching on: the screen that's playing (the newest if both are), else the one used last.
+  const pick = (xs: [Screen, Awaited<ReturnType<typeof playingOn>>][]) =>
+    xs.filter(([, x]) => x).sort((p, q) => q[1]!.at - p[1]!.at)[0]?.[0] ?? null;
+  const both: [Screen, Awaited<ReturnType<typeof playingOn>>][] = [['tv', tv], ['phone', phone]];
+  const watching_on = pick(both.filter(([, x]) => x?.playing)) ?? pick(both);
+  const clean = (x: typeof tv) => (x ? (({ at, ...rest }) => rest)(x) : null);
+  return {
+    watching_on,
+    tv: clean(tv),
+    phone: clean(phone),
+    note: watching_on ? undefined : "Nothing is playing in MyTube on the TV or the phone right now (or it hasn't been open in the last 10 minutes).",
+  };
+}
+
+/** An assistant playing, queueing, pausing or seeking on the TV or the phone. */
+async function controlPlayer(args: { action?: string; video?: string; start_seconds?: number; seconds?: number; screen?: string }, fixed?: Screen) {
   const type = TV_ACTIONS[String(args.action || '')];
   if (!type) throw new Error(`action must be one of: ${Object.keys(TV_ACTIONS).join(', ')}`);
-  const sent = await pushCommand({ type, videoId: args.video, start: args.start_seconds, by: args.seconds });
+  const now = await nowPlaying();
+  const screen: Screen = fixed ?? (args.screen === 'tv' || args.screen === 'phone' ? args.screen : now.watching_on ?? 'tv');
+  const sent = await pushCommand({ type, videoId: args.video, start: args.start_seconds, by: args.seconds }, screen);
   if ('error' in sent) throw new Error(sent.error === 'videoId needed' ? 'video (a YouTube link or id) is needed' : sent.error === 'by needed' ? 'seconds (e.g. 30 or -10) is needed' : sent.error);
-  const tv = await nowPlaying();
+  const on = !!now[screen];
+  const name = screen === 'tv' ? 'the TV' : 'the phone';
   return {
     sent: true,
     action: args.action,
-    tv_on: tv.tv_on,
-    note: tv.tv_on
-      ? 'The TV picks this up within a few seconds.'
-      : "MyTube doesn't seem to be open on the TV. It will act on this if it's opened within " +
+    screen,
+    open_on_screen: on,
+    tv_on: screen === 'tv' ? on : undefined,
+    note: on
+      ? `${name[0].toUpperCase()}${name.slice(1)} picks this up within a few seconds.`
+      : `MyTube doesn't seem to be open on ${name}. It will act on this if it's opened within ` +
         (type === 'open' || type === 'queue' ? '2 minutes.' : '30 seconds.'),
   };
 }
 
-async function remote(req: Request) {
+async function remote(req: Request, url: URL) {
   if (!(await isTvApp(req))) return json({ error: 'unauthorized' }, 401);
+  const d = screenOf(url);
   const now = Date.now();
   if (req.method === 'POST') {
     const body = (await req.json().catch(() => ({}))) as {
@@ -907,14 +938,14 @@ async function remote(req: Request) {
         queued: num(st.queued),
         at: now,
       };
-      await writeJson(TV_PATH(), status);
+      await writeJson(TV_PATH(d), status);
       return json({ ok: true });
     }
-    const sent = await pushCommand(body);
+    const sent = await pushCommand(body, d);
     if ('error' in sent) return json({ error: sent.error }, 400);
     return json({ ok: true, id: sent.id });
   }
-  const [all, tv] = await Promise.all([readCommands(), readJson<TvStatus>(TV_PATH())]);
+  const [all, tv] = await Promise.all([readCommands(d), readJson<TvStatus>(TV_PATH(d))]);
   const commands = all.filter((c) => fresh(c, now));
   // `command`: the newest video to play, for TVs still running the app from before the remote.
   const command = [...commands].reverse().find((c) => c.type === 'open') || null;
@@ -1018,7 +1049,7 @@ async function handle(req: Request) {
     if (route === 'mcp') return await mcp(req, url);
     if (route === 'picks') return await picks(req, url);
     if (route === 'sync') return await sync(req);
-    if (route === 'remote') return await remote(req);
+    if (route === 'remote') return await remote(req, url);
     if (route === 'history') return await history(req);
     if (route === 'saved') return await saved(req);
     return json({ error: 'not found' }, 404);

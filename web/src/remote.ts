@@ -2,8 +2,14 @@
 // pause, skip and seek. The TV checks for commands every few seconds while MyTube is open on it,
 // and every second or two for a few minutes after the phone last sent one.
 import { getAccessToken } from './auth';
+import { isTVApp } from './tv';
 
 export const POLL_MS = 6000;
+/** The phone checks for Claude's commands less often than the TV (it's in your hand anyway). */
+export const PHONE_POLL_MS = 15_000;
+/** Which screen this is: the TV, or the phone (or any other browser). */
+export type Screen = 'tv' | 'phone';
+export const thisScreen = (): Screen => (isTVApp ? 'tv' : 'phone');
 /** While the phone is being used as a remote, the TV checks this often. */
 export const FAST_POLL_MS = 1500;
 /** How long after the last command the TV keeps checking quickly (and saying what it plays). */
@@ -11,10 +17,10 @@ export const REMOTE_ACTIVE_MS = 3 * 60_000;
 const DONE_KEY = 'mytube.remote.done';
 const DONE_KEEP = 40;
 
-async function call(init: RequestInit = {}) {
+async function call(init: RequestInit = {}, screen: Screen = 'tv') {
   const token = await getAccessToken();
   if (!token) throw new Error('Not signed in');
-  const res = await fetch('/api/remote', {
+  const res = await fetch(screen === 'tv' ? '/api/remote' : '/api/remote?device=phone', {
     ...init,
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
   });
@@ -86,7 +92,7 @@ export async function reportTvStatus(st: Omit<TvStatus, 'at'>, force = false, no
     if (!jumped && !due) return;
   }
   last = { key, pos: st.pos || 0, at: now, playing: !!st.playing };
-  await call({ method: 'POST', body: JSON.stringify({ status: st }) }).catch(() => (last = null));
+  await call({ method: 'POST', body: JSON.stringify({ status: st }) }, thisScreen()).catch(() => (last = null));
 }
 
 /** For tests: forget what was last reported. */
@@ -104,7 +110,7 @@ function doneIds(): string[] {
 }
 
 /** TV: watch for commands. Returns a function that stops watching. */
-export function listenForTvCommands(onCommand: (c: RemoteCommand) => void): () => void {
+export function listenForTvCommands(onCommand: (c: RemoteCommand) => void, screen: Screen = thisScreen()): () => void {
   let stopped = false;
   let timer = 0;
   const check = async () => {
@@ -112,7 +118,7 @@ export function listenForTvCommands(onCommand: (c: RemoteCommand) => void): () =
     if (stopped) return;
     if (document.visibilityState === 'visible') {
       try {
-        const data = (await call()) as { command?: RemoteCommand | null; commands?: RemoteCommand[] };
+        const data = (await call({}, screen)) as { command?: RemoteCommand | null; commands?: RemoteCommand[] };
         const list = data.commands || (data.command ? [data.command] : []);
         const done = doneIds();
         const todo = list.filter((c) => c && !done.includes(c.id));
@@ -126,7 +132,7 @@ export function listenForTvCommands(onCommand: (c: RemoteCommand) => void): () =
         /* offline or signed out: try again later */
       }
     }
-    if (!stopped) timer = window.setTimeout(check, remoteActive() ? FAST_POLL_MS : POLL_MS);
+    if (!stopped) timer = window.setTimeout(check, remoteActive() ? FAST_POLL_MS : screen === 'tv' ? POLL_MS : PHONE_POLL_MS);
   };
   const onVisible = () => document.visibilityState === 'visible' && check();
   document.addEventListener('visibilitychange', onVisible);

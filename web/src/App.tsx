@@ -44,9 +44,10 @@ export function App() {
   // Same watch history on the TV and the phone.
   useEffect(() => (signedIn ? startHistorySync() : undefined), [signedIn]);
 
-  // TV: the phone as a remote (Play on TV, Queue on TV, pause, seek, next).
+  // TV: the phone as a remote (Play on TV, Queue on TV, pause, seek, next). TV and phone: Claude's
+  // commands (each screen has its own list).
   useEffect(() => {
-    if (!signedIn || !isTVApp) return;
+    if (!signedIn) return;
     return listenForTvCommands((c) => {
       const watching = location.pathname.startsWith('/watch/');
       if (c.type === 'open' || (c.type === 'queue' && !watching)) {

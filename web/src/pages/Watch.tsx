@@ -455,9 +455,9 @@ export function Watch() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // TV: the phone as a remote. Pause, seek and next work like the buttons on the TV remote.
+  // The phone as a remote (on the TV), and Claude's commands (TV and phone). Pause, seek and next
+  // work like the buttons on the TV remote.
   useEffect(() => {
-    if (isTouch) return;
     return onRemoteControl((c) => {
       const p = player.current;
       if (!p?.getPlayerState) return false;
@@ -480,13 +480,12 @@ export function Watch() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // TV: videos queued from the phone go at the top of Up next.
+  // Videos queued from the phone (or by Claude) go at the top of Up next.
   useEffect(() => {
-    if (isTouch) return;
     let count = queuedFromPhone().length;
     const load = () => {
       const ids = queuedFromPhone();
-      if (ids.length > count) flash(`Queued from your phone (${ids.length} waiting)`);
+      if (ids.length > count) flash(`Added to Queued next (${ids.length} waiting)`);
       count = ids.length;
       if (!ids.length) return setPhoneQueue([]);
       getVideos(ids).then(setPhoneQueue).catch(() => {});
@@ -516,7 +515,6 @@ export function Watch() {
   const statusRef = useRef(sendStatus);
   statusRef.current = sendStatus;
   useEffect(() => {
-    if (isTouch) return;
     const t = window.setInterval(() => statusRef.current(), 1000);
     return () => {
       window.clearInterval(t);
@@ -712,8 +710,8 @@ export function Watch() {
             )}
             {phoneQueue.length > 0 && (
               <>
-                <h2 className="section-title">Queued from your phone</h2>
-                <VideoGrid videos={phoneQueue} title="Queued from your phone" />
+                <h2 className="section-title">Queued next</h2>
+                <VideoGrid videos={phoneQueue} title="Queued next" />
               </>
             )}
             {upNext.length > 0 && (
