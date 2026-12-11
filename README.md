@@ -37,6 +37,14 @@ Only the YouTube account that first opens that part of Settings sees the address
 Each assistant sees its own earlier picks (and how they went) plus the other's, so they don't
 send the same video twice. Settings shows when each one last sent picks.
 
+## How picks are chosen
+`docs/picking-playbook.md` is the method every assistant follows (it's sent with
+`get_viewer_profile` as `how_to_pick`, so ChatGPT and Claude both use it). The `check_videos` tool
+checks each candidate without any API key: YouTube oEmbed (exists and plays in MyTube), Return
+YouTube Dislike (views, likes, estimated dislikes), SponsorBlock (sponsor and filler time, chapters)
+and DeArrow (clickbait titles flagged by viewers). Picks that don't exist or can't play are refused.
+After editing the playbook, copy it into `PICKING_PLAYBOOK` in `web/api/hub.ts` (a test checks).
+
 ## Ask Claude about what you're watching
 The connector also has `get_now_playing` and `control_player`, for the TV and the phone. In Claude
 (or ChatGPT) you can ask "who's that player?" or "what opening is this?" and it sees the video and the

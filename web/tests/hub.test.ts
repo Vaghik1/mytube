@@ -26,6 +26,7 @@ beforeEach(async () => {
   vi.stubEnv('GOOGLE_CLIENT_SECRET', 'secret');
   vi.stubEnv('BLOB_READ_WRITE_TOKEN', '');
   vi.stubEnv('BLOB_STORE_ID', 'store_1'); // new-style Vercel Blob connection (OIDC)
+  vi.stubEnv('MYTUBE_CHECK_VIDEOS', 'off'); // no calls to YouTube and the vote/segment services in tests
   vi.resetModules();
   hub = await import('../api/hub');
 });
@@ -71,11 +72,12 @@ describe('MCP connection (ChatGPT plugin)', () => {
     expect((await rpc('notifications/initialized')).status).toBe(202);
   });
 
-  it('lists the seven tools with input schemas', async () => {
+  it('lists the eight tools with input schemas', async () => {
     const { tools } = (await rpc('tools/list')).body.result;
     expect(tools.map((t: { name: string }) => t.name)).toEqual([
       'get_viewer_profile',
       'recommend_videos',
+      'check_videos',
       'watch_channel_live',
       'update_viewer_preferences',
       'stop_watching_channel_live',
@@ -836,5 +838,88 @@ describe('Claude sees and runs the TV and the phone', () => {
 
   it('needs the key', async () => {
     expect((await rpc('tools/call', { name: 'control_player', arguments: { action: 'pause' } }, null)).status).toBe(401);
+  });
+});
+
+describe('checking videos before sending them', () => {
+  // Fake YouTube oEmbed, Return YouTube Dislike, SponsorBlock and DeArrow.
+  const services = (missing: string[] = []) =>
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (u: string) => {
+        const url = String(u);
+        const id = (url.match(/(?:v%3D|videoI[Dd]=)([\w-]{11})/) || [])[1] || '';
+        const ok = (x: unknown) => new Response(JSON.stringify(x), { status: 200 });
+        if (url.includes('youtube.com/oembed'))
+          return missing.includes(id) ? new Response('Not Found', { status: 404 }) : ok({ title: `Title ${id}`, author_name: 'Real Engineering', author_url: 'https://www.youtube.com/@RealEngineering' });
+        if (url.includes('returnyoutubedislikeapi.com')) return ok({ likes: 40000, dislikes: 1000, viewCount: 1_000_000, rating: 4.9 });
+        if (url.includes('/api/skipSegments'))
+          return ok([
+            { segment: [60, 120], category: 'sponsor', videoDuration: 1200 },
+            { segment: [0, 30], category: 'intro', videoDuration: 1200 },
+            { segment: [0, 0], category: 'chapter', description: 'Why bridges fail', actionType: 'chapter', videoDuration: 1200 },
+          ]);
+        if (url.includes('/api/branding')) return ok({ titles: [{ title: 'Why this bridge fell', original: false, votes: 3, locked: false }], videoDuration: 1200 });
+        return new Response('{}', { status: 500 });
+      }),
+    );
+
+  it('gives the quality signals for each video', async () => {
+    vi.stubEnv('MYTUBE_CHECK_VIDEOS', 'on');
+    services();
+    const r = (await tool('check_videos', { videos: ['https://youtu.be/aaaaaaaaaaa'] })).structuredContent;
+    expect(r.videos[0]).toMatchObject({
+      video_id: 'aaaaaaaaaaa',
+      playable: true,
+      title: 'Title aaaaaaaaaaa',
+      channel: 'Real Engineering',
+      duration_seconds: 1200,
+      views: 1_000_000,
+      likes: 40000,
+      like_share: 0.98,
+      likes_per_1000_views: 40,
+      sponsor_and_selfpromo_seconds: 60,
+      intro_outro_filler_seconds: 30,
+      sponsor_share: 0.05,
+      chapters: ['Why bridges fail'],
+      community_title: 'Why this bridge fell',
+    });
+    expect(r.credits).toMatch(/Return YouTube Dislike/);
+  });
+
+  it('says when a video does not exist', async () => {
+    vi.stubEnv('MYTUBE_CHECK_VIDEOS', 'on');
+    services(['bbbbbbbbbbb']);
+    const r = (await tool('check_videos', { videos: ['bbbbbbbbbbb', 'not a video'] })).structuredContent;
+    expect(r.videos[0]).toMatchObject({ video_id: 'bbbbbbbbbbb', playable: false });
+    expect(r.videos[1].error).toBeTruthy();
+  });
+
+  it("won't add a made-up or deleted video as a pick", async () => {
+    vi.stubEnv('MYTUBE_CHECK_VIDEOS', 'on');
+    services(['bbbbbbbbbbb']);
+    const r = (await tool('recommend_videos', { items: [{ url: 'aaaaaaaaaaa' }, { url: 'bbbbbbbbbbb' }] })).structuredContent;
+    expect(r.added).toBe(1);
+    expect(r.skipped[0]).toMatch(/bbbbbbbbbbb: doesn't exist/);
+  });
+
+  it('when YouTube cannot be reached, the pick still goes through', async () => {
+    vi.stubEnv('MYTUBE_CHECK_VIDEOS', 'on');
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
+    const r = (await tool('recommend_videos', { items: [{ url: 'aaaaaaaaaaa' }] })).structuredContent;
+    expect(r.added).toBe(1);
+    const c = (await tool('check_videos', { videos: ['aaaaaaaaaaa'] })).structuredContent;
+    expect(c.videos[0].playable).toBe('unknown');
+  });
+});
+
+describe('the picking playbook', () => {
+  it('is sent with the viewer profile, and matches docs/picking-playbook.md', async () => {
+    const { readFileSync } = await import('node:fs');
+    const doc = readFileSync(new URL('../../docs/picking-playbook.md', import.meta.url), 'utf8');
+    expect(hub.PICKING_PLAYBOOK).toBe(doc);
+    const r = (await tool('get_viewer_profile', {})).structuredContent;
+    expect(r.how_to_pick).toMatch(/check_videos/);
+    expect((await rpc('initialize', {})).body.result.instructions).toMatch(/how_to_pick/);
   });
 });

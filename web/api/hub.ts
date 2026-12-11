@@ -301,12 +301,95 @@ function videoIdFrom(input: string | undefined): string | undefined {
 
 type PickInput = { video?: string; video_id?: string; url?: string; search_query?: string; query?: string; title?: string; reason?: string };
 
+// ── Checking videos before they're sent: no API key needed ──
+// YouTube's oEmbed says whether a video exists and can be played in MyTube (embedded player).
+// Return YouTube Dislike (returnyoutubedislike.com) gives views, likes and estimated dislikes;
+// SponsorBlock and DeArrow (sponsor.ajay.app) give sponsor/filler segments, chapters and community
+// titles that replace clickbait. All are free; the last three ask to be credited.
+const CHECK_TIMEOUT_MS = 4000;
+const checksOn = () => process.env.MYTUBE_CHECK_VIDEOS !== 'off';
+
+async function getJson(url: string): Promise<{ status: number; data: any }> {
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(CHECK_TIMEOUT_MS), headers: { 'User-Agent': 'MyTube (personal app)' } });
+    return { status: r.status, data: r.ok ? await r.json().catch(() => null) : null };
+  } catch {
+    return { status: 0, data: null }; // offline or slow: unknown
+  }
+}
+
+/** 'ok', 'unavailable' (deleted, private or can't be played embedded) or 'unknown' (couldn't check). */
+async function playable(videoId: string): Promise<{ state: 'ok' | 'unavailable' | 'unknown'; title?: string; channel?: string; channelUrl?: string }> {
+  const { status, data } = await getJson(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}`);
+  if (status === 200 && data) return { state: 'ok', title: data.title, channel: data.author_name, channelUrl: data.author_url };
+  if (status === 400 || status === 401 || status === 403 || status === 404) return { state: 'unavailable' };
+  return { state: 'unknown' };
+}
+
+const SB_CATEGORIES = ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'filler', 'chapter'];
+
+/** Quality signals for one video, for an assistant deciding whether it's worth sending. */
+export async function checkVideo(input: string) {
+  const id = videoIdFrom(input);
+  if (!id) return { input, error: 'not a YouTube video link or id' };
+  const sb = `https://sponsor.ajay.app/api/skipSegments?videoID=${id}&categories=${encodeURIComponent(JSON.stringify(SB_CATEGORIES))}&actionTypes=${encodeURIComponent(JSON.stringify(['skip', 'chapter', 'mute', 'full']))}`;
+  const [o, ryd, seg, brand] = await Promise.all([
+    playable(id),
+    getJson(`https://returnyoutubedislikeapi.com/votes?videoId=${id}`),
+    getJson(sb),
+    getJson(`https://sponsor.ajay.app/api/branding?videoID=${id}`),
+  ]);
+  if (o.state === 'unavailable') return { video_id: id, playable: false, note: "Deleted, private, or can't be played in MyTube's player: don't send it." };
+  const segs: { segment: [number, number]; category: string; description?: string; videoDuration?: number }[] = Array.isArray(seg.data) ? seg.data : [];
+  const duration =
+    segs.find((x) => x.videoDuration)?.videoDuration || (typeof brand.data?.videoDuration === 'number' ? brand.data.videoDuration : 0) || undefined;
+  const secs = (cats: string[]) =>
+    Math.round(segs.filter((x) => cats.includes(x.category)).reduce((t, x) => t + Math.max(0, x.segment[1] - x.segment[0]), 0));
+  const ads = secs(['sponsor', 'selfpromo', 'interaction']);
+  const fluff = secs(['intro', 'outro', 'filler']);
+  const chapters = segs.filter((x) => x.category === 'chapter' && x.description).map((x) => x.description!).slice(0, 15);
+  const top = Array.isArray(brand.data?.titles) ? brand.data.titles[0] : undefined;
+  const communityTitle = top && !top.original && (top.locked || top.votes >= 0) ? String(top.title) : undefined;
+  const v = ryd.data;
+  const likes = Number(v?.likes) || 0;
+  const dislikes = Number(v?.dislikes) || 0;
+  const views = Number(v?.viewCount) || 0;
+  return {
+    video_id: id,
+    playable: o.state === 'ok' ? true : 'unknown',
+    title: o.title,
+    channel: o.channel,
+    channel_url: o.channelUrl,
+    duration_seconds: duration ? Math.round(duration) : undefined,
+    views: v ? views : undefined,
+    likes: v ? likes : undefined,
+    dislikes_estimated: v ? dislikes : undefined,
+    like_share: v && likes + dislikes ? Math.round((likes / (likes + dislikes)) * 100) / 100 : undefined,
+    likes_per_1000_views: v && views ? Math.round((likes / views) * 1000 * 10) / 10 : undefined,
+    sponsor_and_selfpromo_seconds: segs.length ? ads : undefined,
+    intro_outro_filler_seconds: segs.length ? fluff : undefined,
+    sponsor_share: segs.length && duration ? Math.round((ads / duration) * 100) / 100 : undefined,
+    chapters: chapters.length ? chapters : undefined,
+    community_title: communityTitle,
+    clickbait_hint: communityTitle ? 'Viewers replaced the title (DeArrow): the original may be clickbait.' : undefined,
+  };
+}
+
 async function addPicks(items: PickInput[], source: string) {
   const s = await load();
   const added: Pick[] = [];
   const skipped: string[] = [];
-  for (const it of items.slice(0, 25)) {
-    const videoId = videoIdFrom(it.video_id || it.video || it.url);
+  // Never let a made-up, deleted or private video through (checked in parallel; unknown passes).
+  const ids = items.slice(0, 25).map((it) => videoIdFrom(it.video_id || it.video || it.url));
+  const states = checksOn()
+    ? await Promise.all(ids.map((id) => (id ? playable(id).then((p) => p.state) : Promise.resolve('unknown' as const))))
+    : ids.map(() => 'unknown' as const);
+  for (const [i, it] of items.slice(0, 25).entries()) {
+    const videoId = ids[i];
+    if (videoId && states[i] === 'unavailable') {
+      skipped.push(`${videoId}: doesn't exist, is private, or can't be played in MyTube (check the link)`);
+      continue;
+    }
     const query = (it.search_query || it.query || '').trim().slice(0, 120);
     if (!videoId) {
       skipped.push(
@@ -491,6 +574,9 @@ function viewerSummary(s: State, name = 'ChatGPT') {
 
 // ── MCP (Streamable HTTP, stateless JSON responses) ─────────
 
+// ── The picking playbook (a copy of docs/picking-playbook.md; a test keeps them the same) ──
+export const PICKING_PLAYBOOK = "# MyTube picks playbook\n\nHow an assistant (Claude or ChatGPT) picks videos for MyTube. The viewer wants videos that are\n**interesting** (they'd want to watch, not boring), **high quality** (real effort, research, good\nproduction), and **from good sources** (official channels or channels known for quality), plus the\nbest coverage when **something important happens** in geopolitics, sport, tech, AI or science, now\nand then **something new** outside their interests, and **fun, entertaining videos** when they're\ngenuinely worth it (clever, funny, made with care, not cheap viral clips).\n\n## Tools a run has\n- MyTube connector: `get_viewer_profile`, `check_videos`, `recommend_videos`,\n  `update_viewer_preferences`, `watch_channel_live`.\n- Web search and page fetch.\n- `check_videos` (free, no key): for each video, whether it exists and plays in MyTube, real title\n  and channel, views, likes and estimated dislikes (Return YouTube Dislike), sponsor/filler seconds\n  and chapters (SponsorBlock), and a community title if viewers flagged the real one as clickbait\n  (DeArrow). It has no upload date, so take dates from search results or the page.\n\n## Each run, step by step\n1. **Read the viewer.** Call `get_viewer_profile`. Work out what lands: videos watched 70%+ or liked\n   (more of these: same channels, formats, lengths), and what doesn't: dismissed, or under 15%\n   watched (less of these). `your_previous_picks` shows how your own picks did; rotate away from\n   topics you sent last run. `other_assistants_picks` must not be repeated.\n2. **Check the world.** Search the news of the last 24-48 hours (Reuters, AP, BBC). If something\n   genuinely important happened (a war turning point, an election, a final, a major AI model or\n   science result), plan 1-2 picks on it: the official footage or highlights, or the best explainer\n   published after the event. Skip if nothing big happened; don't force it.\n3. **Pick 2-3 interests to focus on** this run, different from last run.\n4. **Gather 15-25 candidates**, from, in order:\n   - new uploads from trusted channels for those interests (list below; search the channel name with\n     the topic and month);\n   - official channels for events (leagues, tournaments, clubs, space agencies, AI labs);\n   - videos people recommend: Reddit threads in the topic's subreddit, Hacker News, \"best video on\n     X\" articles, the viewer's favourite channels' collaborations.\n   Only take a video id you actually saw in a page or search result. Never guess an id.\n5. **Check every candidate** with `check_videos` (10 at a time). Drop anything not playable.\n6. **Score quality** with the signals, judged against the kind of video:\n   - Source: official or trusted channel is the strongest signal. An unknown channel needs strong\n     signals below to get in.\n   - Audience: `like_share` 0.95+ is good, under 0.9 (with a few hundred votes) is a warning.\n     `likes_per_1000_views` 20+ is strong for explainers and essays; news and official highlights\n     run lower (5+ is fine there).\n   - Effort: chapters, sensible length for the format (highlights 3-15 min, explainers 10-40,\n     documentaries can be longer), sources in the description.\n   - Padding: drop if `sponsor_share` is over 0.25; be wary over 0.15.\n   - Clickbait: a `community_title` from an unknown channel is a reason to drop it. From a trusted\n     channel it's fine (GothamChess titles are all caps and the viewer loves them).\n   - Avoid: reuploads, compilations of others' footage, AI-voiced content farms, reaction videos,\n     Shorts, anything matching the viewer's disliked topics or blocked channels.\n7. **Score interest.** For each survivor, write the one-line reason you'd send. It must name what's\n   gripping about this exact video: a story, a surprise, a stake, a question it answers, a famous\n   moment. If all you can write is generic (\"an informative video about X\"), drop it. Prefer:\n   storytelling over lectures, a clear question or conflict, strong visuals for the TV, new and\n   timely over old for news and sport. Respect what the viewer finishes: if long podcasts sit at 10%,\n   send clips or shorter takes from the same people instead.\n8. **Choose the mix (5-10 picks)**: about 4-6 from the run's interests, 0-2 on big news, 1-2 marked\n   \"New for you:\" (excellent videos outside their interests, from top channels), 0-1 marked\n   \"Just for fun:\" when you find one that's really worth it, at most 2 from one channel. Fewer,\n   better picks beat filling the list. Fun picks pass the same checks: a creator known for care,\n   strong likes, and a reason that says what makes it funny or delightful.\n9. **Send** with `recommend_videos`, each with its title and the reason. Start the reason with\n   \"New for you:\" for out-of-interest picks and \"Just for fun:\" for entertainment picks.\n10. **Keep the profile useful**: when a new subject lands (watched 70%+), add it as an interest\n    with `update_viewer_preferences`, plus its 2-3 best channels as favourites. For live events the\n    viewer cares about, use `watch_channel_live` with the official broadcaster.\n\n## Trusted channels to start from (not exhaustive, add good ones you find)\n- Chess: FIDE, Chess.com, GothamChess, Hanging Pawns, Chessable, ChessBase India, agadmator.\n- Tennis: Tennis TV, ATP Tour, Wimbledon, Roland-Garros, US Open, Australian Open.\n- Football and other sport: the official league, club and tournament channels.\n- War and geopolitics: Denys Davydov (the viewer's favourite), Perun, CaspianReport, and for news\n  Reuters, AP, BBC News, DW News, Financial Times, The Economist, Bloomberg.\n- AI: Dwarkesh Patel, AI Explained, Anthropic, OpenAI, Google DeepMind, Andrej Karpathy.\n- Science and space: Veritasium, Kurzgesagt, PBS Space Time, 3Blue1Brown, NASA, ESA, Quanta Magazine.\n- History and civilisations: Fall of Civilizations, Kings and Generals, Toldinstone, Stefan Milo,\n  Primal Space, History of the Universe, Historia Civilis, OverSimplified.\n- Engineering and tech: Practical Engineering, The B1M, Asianometry, Real Engineering, Wendover\n  Productions, Tom Scott.\n- Travel: Rick Steves' Europe.\n- Fun with real craft: Mark Rober, Jet Lag: The Game, Stuff Made Here, Smarter Every Day,\n  Half as Interesting, CGP Grey; for chess fun, GothamChess.\n\n## Other services (need a key or a paid account; options for later, not used now)\n- YouTube Data API key: exact duration, upload date, comment counts, captions and topic tags,\n  1 quota unit per 50 videos, 10,000 units a day free. MyTube's server could add this.\n- Channel analytics (vidIQ, Social Blade, Playboard): growth and engagement history, mostly paid.\n\nCredits: Return YouTube Dislike (returnyoutubedislike.com); SponsorBlock and DeArrow (sponsor.ajay.app).\n";
+
 /** What an assistant can ask the TV to do, and the remote command each one sends. */
 const TV_ACTIONS: Record<string, 'open' | 'queue' | 'pause' | 'play' | 'toggle' | 'seek' | 'next'> = { play: 'open', queue: 'queue', pause: 'pause', resume: 'play', toggle: 'toggle', seek: 'seek', next: 'next' };
 
@@ -531,6 +617,19 @@ const TOOLS = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'check_videos',
+    title: 'Check videos before sending them',
+    description:
+      "Checks up to 10 YouTube videos before you send them: whether each exists and plays in MyTube, its real title and channel, views, likes and estimated dislikes (Return YouTube Dislike), sponsor and filler time and chapters (SponsorBlock), and whether viewers replaced a clickbait title (DeArrow). Use it on every candidate: never send a video you haven't checked, and drop ones that aren't playable.",
+    inputSchema: {
+      type: 'object',
+      properties: { videos: { type: 'array', items: { type: 'string', description: 'YouTube link or video id' }, minItems: 1, maxItems: 10 } },
+      required: ['videos'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
   {
     name: 'watch_channel_live',
@@ -661,7 +760,7 @@ async function mcp(req: Request, url: URL) {
             ],
           },
           instructions:
-            "MyTube is the viewer's personal YouTube app (TV and phone). MyTube can only afford a few YouTube searches a day, so YOU are its discovery engine. On each run: (1) call get_viewer_profile; (2) search the web for specific, recent, high-quality YouTube videos across the viewer's interests and favourite topics, rotating through different interests each run; (3) call recommend_videos with 5-10 picks (a short reason each), never resending anything already watched or suggested (another assistant may send picks too: other_assistants_picks lists them). Your previous picks show how much of each was watched and whether it was liked: send more like the ones that landed. Your picks are merged with the viewer's subscriptions (about one in three videos). For live events the viewer cares about (major tournaments, premieres), call watch_channel_live with the official broadcaster's channel. With update_viewer_preferences: keep interests as short search phrases of 1-4 words (e.g. 'queen's gambit', 'james webb telescope', never sentences), and for each interest add its 2-3 best YouTube channels as favourite channels, because MyTube follows favourite channels' uploads at almost no cost. Quality over quantity. When the viewer talks to you about what they're watching (on the TV or the phone), call get_now_playing; when they ask you to put something on, pause or skip, use control_player.",
+            "MyTube is the viewer's personal YouTube app (TV and phone). MyTube can only afford a few YouTube searches a day, so YOU are its discovery engine. On each run: (1) call get_viewer_profile and follow its how_to_pick playbook; (2) search the web for specific, recent, high-quality, genuinely interesting YouTube videos across the viewer's interests, rotating through different interests each run; (3) check every candidate with check_videos and drop the weak ones; (4) call recommend_videos with 5-10 picks (a short, specific reason each), never resending anything already watched or suggested (another assistant may send picks too: other_assistants_picks lists them). Your previous picks show how much of each was watched and whether it was liked: send more like the ones that landed. Your picks are merged with the viewer's subscriptions (about one in three videos). For live events the viewer cares about (major tournaments, premieres), call watch_channel_live with the official broadcaster's channel. With update_viewer_preferences: keep interests as short search phrases of 1-4 words (e.g. 'queen's gambit', 'james webb telescope', never sentences), and for each interest add its 2-3 best YouTube channels as favourite channels, because MyTube follows favourite channels' uploads at almost no cost. Quality over quantity. When the viewer talks to you about what they're watching (on the TV or the phone), call get_now_playing; when they ask you to put something on, pause or skip, use control_player.",
         });
       } else if (method === 'ping') reply({});
       else if (method === 'tools/list') reply({ tools: TOOLS });
@@ -673,13 +772,20 @@ async function mcp(req: Request, url: URL) {
           const s = await load();
           touch(s, who);
           await save(s);
-          result = viewerSummary(s, who);
+          result = { ...viewerSummary(s, who), how_to_pick: PICKING_PLAYBOOK };
         }
         else if (name === 'recommend_videos') result = await addPicks(Array.isArray(args.items) ? args.items : [], who);
         else if (name === 'watch_channel_live') result = await addLiveWatches(Array.isArray(args.items) ? args.items : [], who);
         else if (name === 'stop_watching_channel_live') result = await stopLiveWatches(Array.isArray(args.channels) ? args.channels : []);
         else if (name === 'update_viewer_preferences') result = await updatePreferences(args, who);
         else if (name === 'get_now_playing') result = await nowPlaying();
+        else if (name === 'check_videos') {
+          const list = (Array.isArray(args.videos) ? args.videos : []).slice(0, 10).map(String);
+          result = {
+            videos: await Promise.all(list.map(checkVideo)),
+            credits: 'Votes: Return YouTube Dislike (returnyoutubedislike.com). Segments and titles: SponsorBlock and DeArrow (sponsor.ajay.app).',
+          };
+        }
         else if (name === 'control_player') result = await controlPlayer(args);
         // The first names, from when only the TV could be seen (a chat may still have them).
         else if (name === 'get_tv_now_playing') {
