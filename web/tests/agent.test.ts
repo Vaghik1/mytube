@@ -96,3 +96,37 @@ describe("ChatGPT's status in Settings", () => {
     expect(d.warning).toMatch(/Set up ChatGPT's hourly task/);
   });
 });
+
+describe('Claude sending picks too', () => {
+  const ago = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
+
+  it('Settings shows each assistant on its own, ChatGPT first', () => {
+    const d = describeAssistant({
+      lastPicksAt: ago(0.1),
+      by: {
+        Claude: { lastSeenAt: ago(0.1), lastPicksAt: ago(0.1), lastPicksAdded: 8, week: { sent: 8, watched: 2, dismissed: 0, waiting: 6 } },
+        ChatGPT: { lastSeenAt: ago(1), lastPicksAt: ago(1), lastPicksAdded: 5 },
+      },
+    })!;
+    expect(d.names).toEqual(['ChatGPT', 'Claude']);
+    expect(d.lines).toEqual([
+      'ChatGPT last sent picks 1 hour ago (5 videos).',
+      'Claude last sent picks 6 minutes ago (8 videos).',
+      'Claude, last 7 days: 8 picks, 2 watched, 0 turned down, 6 not watched yet.',
+    ]);
+    expect(d.warning).toBeUndefined();
+  });
+
+  it('warns about the one that stopped, by name', () => {
+    const d = describeAssistant({
+      by: { ChatGPT: { lastPicksAt: ago(5) }, Claude: { lastPicksAt: ago(0.5) } },
+    })!;
+    expect(d.warning).toBe("No new picks from ChatGPT for over 2 hours: check that ChatGPT's hourly task is still running.");
+  });
+
+  it('with only Claude set up, it talks about Claude', () => {
+    const d = describeAssistant({ by: { Claude: { lastPicksAt: ago(0.5), lastPicksAdded: 4 } } })!;
+    expect(d.names).toEqual(['Claude']);
+    expect(d.lines[0]).toBe('Claude last sent picks 30 minutes ago (4 videos).');
+  });
+});

@@ -32,7 +32,7 @@
       "destination": "/api/hub?r=saved"
     },
     {
-      "source": "/((?!api/|assets/|icon-|favicon).*)",
+      "source": "/((?!api/|assets/|icon-|favicon|\\.well-known/).*)",
       "destination": "/index.html"
     }
   ]

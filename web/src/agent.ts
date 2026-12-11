@@ -1,4 +1,4 @@
-// Talks to the MyTube assistant hub: shares your taste profile with ChatGPT and fetches its picks.
+// Talks to the MyTube assistant hub: shares your taste profile with ChatGPT and Claude and fetches their picks.
 import { getAccessToken } from './auth';
 import { applyFilters, cachedLiveSearch, channelsUploads, getSubscriptionFeed, getVideos, resolveChannelId, type Video } from './api';
 import { effectiveSettings, loadRemotePrefs, saveRemotePrefs, type RemotePrefs } from './config';
@@ -80,20 +80,24 @@ export async function getPicks(fresh = false): Promise<AgentPick[]> {
   return picksCache.v;
 }
 
-// ── Is ChatGPT's hourly run working? ───────────────────────
+// ── Are the assistants' hourly runs working (ChatGPT, Claude)? ──
 
-export type AssistantStatus = {
+type OneStatus = {
   lastSeenAt?: string;
   lastPicksAt?: string;
   lastPicksAdded?: number;
   week?: { sent: number; watched: number; dismissed: number; waiting: number };
 };
+export type AssistantStatus = OneStatus & {
+  /** Each assistant on its own ("ChatGPT", "Claude"). */
+  by?: Record<string, OneStatus>;
+};
 
 const STATUS_KEY = 'mytube.agent.status';
-/** ChatGPT runs hourly, so no picks for this long means its task has probably stopped. */
+/** The assistants run hourly, so no picks for this long means a task has probably stopped. */
 export const PICKS_STALE_MS = 2 * 3600_000;
 
-/** The assistant's status as last fetched with the picks (undefined if never fetched). */
+/** The assistants' status as last fetched with the picks (undefined if never fetched). */
 export function loadAssistantStatus(): AssistantStatus | undefined {
   try {
     return JSON.parse(localStorage.getItem(STATUS_KEY) || 'null') || undefined;
@@ -102,30 +106,42 @@ export function loadAssistantStatus(): AssistantStatus | undefined {
   }
 }
 
-/** The lines Settings shows about ChatGPT's picks; warn when none have come in for over 2 hours. */
-export function describeAssistant(st: AssistantStatus | undefined, now = Date.now()) {
-  if (!st) return null;
+function describeOne(name: string, st: OneStatus, now: number, many: boolean) {
   const lastPicks = st.lastPicksAt ? Date.parse(st.lastPicksAt) : 0;
   const lastSeen = st.lastSeenAt ? Date.parse(st.lastSeenAt) : 0;
-  const warn = !lastPicks || now - lastPicks > PICKS_STALE_MS;
   const lines = [
     lastPicks
-      ? `ChatGPT last sent picks ${timeAgo(st.lastPicksAt!)}${st.lastPicksAdded ? ` (${st.lastPicksAdded} videos)` : ''}.`
-      : "ChatGPT hasn't sent any picks yet.",
+      ? `${name} last sent picks ${timeAgo(st.lastPicksAt!)}${st.lastPicksAdded ? ` (${st.lastPicksAdded} videos)` : ''}.`
+      : `${name} hasn't sent any picks yet.`,
   ];
   if (st.week && st.week.sent)
-    lines.push(`Last 7 days: ${st.week.sent} picks, ${st.week.watched} watched, ${st.week.dismissed} turned down, ${st.week.waiting} not watched yet.`);
+    lines.push(
+      `${many ? `${name}, last` : 'Last'} 7 days: ${st.week.sent} picks, ${st.week.watched} watched, ${st.week.dismissed} turned down, ${st.week.waiting} not watched yet.`,
+    );
   let warning: string | undefined;
-  if (warn) {
+  if (!lastPicks || now - lastPicks > PICKS_STALE_MS) {
     const seen = lastSeen > lastPicks ? ` It last checked in ${timeAgo(st.lastSeenAt!)} but sent nothing new.` : '';
     warning = lastPicks
-      ? `No new picks for over 2 hours: check that ChatGPT's hourly task is still running.${seen}`
-      : `Set up ChatGPT's hourly task to get picks here.${seen}`;
+      ? `No new picks${many ? ` from ${name}` : ''} for over 2 hours: check that ${name}'s hourly task is still running.${seen}`
+      : `Set up ${name}'s hourly task to get picks here.${seen}`;
   }
   return { lines, warning };
 }
 
-/** Video picks with full details; each video carries ChatGPT's reason as `note`. */
+/** The lines Settings shows about the assistants' picks; warns about one that sent none for over 2 hours. */
+export function describeAssistant(st: AssistantStatus | undefined, now = Date.now()) {
+  if (!st) return null;
+  const names = Object.keys(st.by || {}).sort((a, b) => (a === 'ChatGPT' ? -1 : b === 'ChatGPT' ? 1 : a.localeCompare(b)));
+  if (names.length <= 1) {
+    const name = names[0] || 'ChatGPT';
+    return { names: [name], ...describeOne(name, st.by?.[name] || st, now, false) };
+  }
+  const parts = names.map((n) => describeOne(n, st.by![n], now, true));
+  const warnings = parts.map((p) => p.warning).filter(Boolean);
+  return { names, lines: parts.flatMap((p) => p.lines), warning: warnings.length ? warnings.join(' ') : undefined };
+}
+
+/** Video picks with full details; each video carries the assistant's reason as `note`. */
 export async function getPickVideos(): Promise<Video[]> {
   const picks = (await getPicks()).filter((p) => p.type === 'video' && p.videoId);
   const seen = seenIds();

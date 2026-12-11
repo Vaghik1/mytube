@@ -1,6 +1,6 @@
-// MyTube assistant hub: lets ChatGPT (or any automation) read your taste and send you video picks.
+// MyTube assistant hub: lets ChatGPT and Claude (or any automation) read your taste and send you video picks.
 //
-//   /api/mcp    MCP server (for a ChatGPT custom connector). Auth: ?key=MYTUBE_API_KEY or Bearer key.
+//   /api/mcp    MCP server (ChatGPT or Claude custom connector; add &as=claude for Claude). Auth: ?key=MYTUBE_API_KEY or Bearer key.
 //   /api/picks  GET list · POST add (API key) · POST {action:"dismiss"|"watched"} (TV or key)
 //   /api/sync   POST taste profile from the TV app (Google sign-in token)
 //
@@ -48,36 +48,69 @@ type State = {
   picks: Pick[];
   /** Preferences managed by ChatGPT; applied by the TV/phone app. */
   preferences?: Prefs;
-  /** When ChatGPT (or another automation with the key) last checked in and last sent picks. */
+  /** Before Claude could send picks too: when ChatGPT last checked in and last sent picks. */
   assistant?: AssistantLog;
+  /** Each assistant's check-ins ("ChatGPT", "Claude"). */
+  assistants?: Record<string, AssistantLog>;
 };
 
 type AssistantLog = { lastSeenAt?: string; lastPicksAt?: string; lastPicksAdded?: number };
 
-/** Notes that the assistant checked in (call before save). */
-function touch(s: State, picksAdded = 0) {
+/** Which assistant is calling: `?as=claude` on the connector's URL, or Claude's own client; ChatGPT otherwise. */
+export function assistantName(req: Request, url: URL): string {
+  const as = (url.searchParams.get('as') || '').toLowerCase();
+  if (as === 'claude') return 'Claude';
+  if (as === 'chatgpt') return 'ChatGPT';
+  return /claude|anthropic/i.test(req.headers.get('user-agent') || '') ? 'Claude' : 'ChatGPT';
+}
+
+function logs(s: State): Record<string, AssistantLog> {
+  if (!s.assistants) s.assistants = s.assistant ? { ChatGPT: s.assistant } : {};
+  return s.assistants;
+}
+
+/** Notes that an assistant checked in (call before save). */
+function touch(s: State, name = 'ChatGPT', picksAdded = 0) {
   const now = new Date().toISOString();
-  s.assistant = { ...s.assistant, lastSeenAt: now };
-  if (picksAdded > 0) Object.assign(s.assistant, { lastPicksAt: now, lastPicksAdded: picksAdded });
+  const all = logs(s);
+  all[name] = { ...all[name], lastSeenAt: now };
+  if (picksAdded > 0) Object.assign(all[name], { lastPicksAt: now, lastPicksAdded: picksAdded });
+  if (name === 'ChatGPT') s.assistant = all[name];
 }
 
 const WEEK_MS = 7 * 86400_000;
 
-/** How the assistant is doing: when it last ran, and what happened to its video picks this week. */
-export function assistantStatus(s: State, now = Date.now()) {
-  const week = s.picks.filter((p) => p.type === 'video' && Date.parse(p.addedAt) >= now - WEEK_MS);
+/** One assistant (or all of them): when it last ran, and what happened to its video picks this week. */
+function statusOf(log: AssistantLog | undefined, picks: Pick[], now: number) {
+  const videos = picks.filter((p) => p.type === 'video');
+  const week = videos.filter((p) => Date.parse(p.addedAt) >= now - WEEK_MS);
   const count = (st: Pick['status']) => week.filter((p) => p.status === st).length;
   // Picks sent before check-ins were recorded still count: the newest one says when picks last came.
-  const newest = s.picks.filter((p) => p.type === 'video').reduce((m, p) => (p.addedAt > m ? p.addedAt : m), '');
-  const logged = s.assistant?.lastPicksAt || '';
+  const newest = videos.reduce((m, p) => (p.addedAt > m ? p.addedAt : m), '');
+  const logged = log?.lastPicksAt || '';
   const lastPicksAt = (newest > logged ? newest : logged) || undefined;
-  const batch = s.picks.filter((p) => p.type === 'video' && Math.abs(Date.parse(p.addedAt) - Date.parse(newest)) < 60_000).length;
+  const batch = videos.filter((p) => Math.abs(Date.parse(p.addedAt) - Date.parse(newest)) < 60_000).length;
   return {
-    ...s.assistant,
+    ...log,
     lastPicksAt,
-    lastPicksAdded: lastPicksAt && lastPicksAt === logged ? s.assistant?.lastPicksAdded : batch || undefined,
+    lastPicksAdded: lastPicksAt && lastPicksAt === logged ? log?.lastPicksAdded : batch || undefined,
     week: { sent: week.length, watched: count('watched'), dismissed: count('dismissed'), waiting: count('new') },
   };
+}
+
+/** How the assistants are doing, together and (in `by`) each on its own. */
+export function assistantStatus(s: State, now = Date.now()) {
+  const all = s.assistants || (s.assistant ? { ChatGPT: s.assistant } : {});
+  const names = [...new Set([...Object.keys(all), ...s.picks.filter((p) => p.type === 'video').map((p) => p.source)])].filter(
+    (n) => n === 'ChatGPT' || n === 'Claude' || all[n],
+  );
+  const by = Object.fromEntries(names.map((n) => [n, statusOf(all[n], s.picks.filter((p) => p.source === n), now)]));
+  const latest = (k: 'lastSeenAt' | 'lastPicksAt') =>
+    Object.values(all).reduce<string | undefined>((m, l) => (l[k] && (!m || l[k]! > m) ? l[k] : m), undefined);
+  const newestLog = Object.values(all).find((l) => l.lastPicksAt && l.lastPicksAt === latest('lastPicksAt'));
+  const together = statusOf({ lastSeenAt: latest('lastSeenAt'), lastPicksAt: latest('lastPicksAt'), lastPicksAdded: newestLog?.lastPicksAdded }, s.picks, now);
+  if (!together.lastSeenAt) delete together.lastSeenAt;
+  return { ...together, by };
 }
 
 type Prefs = {
@@ -240,7 +273,7 @@ async function addPicks(items: PickInput[], source: string) {
     s.picks.unshift(p);
     added.push(p);
   }
-  touch(s, added.length);
+  touch(s, source, added.length);
   await save(s);
   return { added: added.length, skipped, pending: s.picks.filter((p) => p.status === 'new').length };
 }
@@ -280,7 +313,7 @@ async function addLiveWatches(items: LiveInput[], source: string) {
     s.picks.unshift(p);
     added.push(p);
   }
-  touch(s);
+  touch(s, source);
   await save(s);
   return {
     added: added.length,
@@ -321,7 +354,7 @@ function cleanItem(list: (typeof PREF_LISTS)[number], raw: unknown): string | un
   return v.toLowerCase();
 }
 
-async function updatePreferences(input: PrefsInput) {
+async function updatePreferences(input: PrefsInput, who?: string) {
   const s = await load();
   const prefs: Prefs = input.reset ? emptyPrefs() : { ...emptyPrefs(), ...s.preferences };
   const notes: string[] = [];
@@ -351,13 +384,24 @@ async function updatePreferences(input: PrefsInput) {
   else if (typeof input.hide_shorts === 'boolean') prefs.hideShorts = input.hide_shorts;
   prefs.updatedAt = new Date().toISOString();
   s.preferences = prefs;
-  touch(s);
+  if (who) touch(s, who);
   await save(s);
   return { preferences: prefs, notes };
 }
 
-function viewerSummary(s: State) {
+function viewerSummary(s: State, name = 'ChatGPT') {
   const p = s.profile;
+  const pickOutcome = (x: Pick) => {
+    const w = x.videoId ? p?.recent.find((r) => r.id === x.videoId) : undefined;
+    return {
+      video_id: x.videoId,
+      search: x.query,
+      title: x.title,
+      status: x.status,
+      added: x.addedAt,
+      ...(w ? { watched_pct: w.watchedPct, ...(w.liked ? { liked: true } : {}) } : {}),
+    };
+  };
   return {
     note: p
       ? 'Taste profile learned from what the viewer watches in MyTube (watch time, likes, "not interested"). Recommend YouTube videos they have not seen.'
@@ -372,18 +416,13 @@ function viewerSummary(s: State) {
     live_channels_watched: s.picks
       .filter((p) => p.type === 'live_channel' && p.status === 'new')
       .map((p) => ({ channel: p.channel, label: p.title, until: p.until })),
-    your_previous_picks: s.picks.filter((p) => p.type !== 'live_channel').slice(0, 30).map((x) => {
-      const w = x.videoId ? p?.recent.find((r) => r.id === x.videoId) : undefined;
-      return {
-        video_id: x.videoId,
-        search: x.query,
-        title: x.title,
-        status: x.status,
-        added: x.addedAt,
-        ...(w ? { watched_pct: w.watchedPct, ...(w.liked ? { liked: true } : {}) } : {}),
-      };
-    }),
-    your_picks_this_week: assistantStatus(s).week,
+    your_previous_picks: s.picks.filter((x) => x.type !== 'live_channel' && x.source === name).slice(0, 30).map(pickOutcome),
+    your_picks_this_week: assistantStatus(s).by[name]?.week ?? { sent: 0, watched: 0, dismissed: 0, waiting: 0 },
+    // Another assistant sends picks too: don't repeat these, and learn from what the viewer watched.
+    other_assistants_picks: s.picks
+      .filter((x) => x.type === 'video' && x.source !== name)
+      .slice(0, 30)
+      .map((x) => ({ from: x.source, ...pickOutcome(x) })),
   };
 }
 
@@ -394,7 +433,7 @@ const TOOLS = [
     name: 'get_viewer_profile',
     title: 'Get viewer taste profile',
     description:
-      "Returns what the MyTube viewer likes: favourite channels and topics, recently watched videos with how much they watched, what they disliked, and the picks you already sent (with status new/watched/dismissed, how much of each was watched and whether it was liked). Call this first, then find new YouTube videos they'd enjoy.",
+      "Returns what the MyTube viewer likes: favourite channels and topics, recently watched videos with how much they watched, what they disliked, and the picks you already sent (with status new/watched/dismissed, how much of each was watched and whether it was liked), and picks another assistant sent. Call this first, then find new YouTube videos they'd enjoy.",
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
@@ -503,6 +542,7 @@ async function mcp(req: Request, url: URL) {
   if (req.method === 'DELETE') return new Response(null, { status: 204 });
   if (!hasKey(req, url)) return json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized: add ?key=YOUR_MYTUBE_API_KEY to the URL' } }, 401);
 
+  const who = assistantName(req, url);
   const body = await req.json().catch(() => null);
   const msgs = Array.isArray(body) ? body : [body];
   const out: unknown[] = [];
@@ -527,7 +567,7 @@ async function mcp(req: Request, url: URL) {
             ],
           },
           instructions:
-            "MyTube is the viewer's personal YouTube app (TV and phone). MyTube can only afford a few YouTube searches a day, so YOU are its discovery engine. On each run: (1) call get_viewer_profile; (2) search the web for specific, recent, high-quality YouTube videos across the viewer's interests and favourite topics, rotating through different interests each run; (3) call recommend_videos with 5-10 picks (a short reason each), never resending anything already watched or suggested. Your previous picks show how much of each was watched and whether it was liked: send more like the ones that landed. Your picks are merged with the viewer's subscriptions (about one in three videos). For live events the viewer cares about (major tournaments, premieres), call watch_channel_live with the official broadcaster's channel. With update_viewer_preferences: keep interests as short search phrases of 1-4 words (e.g. 'queen's gambit', 'james webb telescope', never sentences), and for each interest add its 2-3 best YouTube channels as favourite channels, because MyTube follows favourite channels' uploads at almost no cost. Quality over quantity.",
+            "MyTube is the viewer's personal YouTube app (TV and phone). MyTube can only afford a few YouTube searches a day, so YOU are its discovery engine. On each run: (1) call get_viewer_profile; (2) search the web for specific, recent, high-quality YouTube videos across the viewer's interests and favourite topics, rotating through different interests each run; (3) call recommend_videos with 5-10 picks (a short reason each), never resending anything already watched or suggested (another assistant may send picks too: other_assistants_picks lists them). Your previous picks show how much of each was watched and whether it was liked: send more like the ones that landed. Your picks are merged with the viewer's subscriptions (about one in three videos). For live events the viewer cares about (major tournaments, premieres), call watch_channel_live with the official broadcaster's channel. With update_viewer_preferences: keep interests as short search phrases of 1-4 words (e.g. 'queen's gambit', 'james webb telescope', never sentences), and for each interest add its 2-3 best YouTube channels as favourite channels, because MyTube follows favourite channels' uploads at almost no cost. Quality over quantity.",
         });
       } else if (method === 'ping') reply({});
       else if (method === 'tools/list') reply({ tools: TOOLS });
@@ -537,14 +577,14 @@ async function mcp(req: Request, url: URL) {
         let result: unknown;
         if (name === 'get_viewer_profile') {
           const s = await load();
-          touch(s);
+          touch(s, who);
           await save(s);
-          result = viewerSummary(s);
+          result = viewerSummary(s, who);
         }
-        else if (name === 'recommend_videos') result = await addPicks(Array.isArray(args.items) ? args.items : [], 'ChatGPT');
-        else if (name === 'watch_channel_live') result = await addLiveWatches(Array.isArray(args.items) ? args.items : [], 'ChatGPT');
+        else if (name === 'recommend_videos') result = await addPicks(Array.isArray(args.items) ? args.items : [], who);
+        else if (name === 'watch_channel_live') result = await addLiveWatches(Array.isArray(args.items) ? args.items : [], who);
         else if (name === 'stop_watching_channel_live') result = await stopLiveWatches(Array.isArray(args.channels) ? args.channels : []);
-        else if (name === 'update_viewer_preferences') result = await updatePreferences(args);
+        else if (name === 'update_viewer_preferences') result = await updatePreferences(args, who);
         else {
           fail(-32602, `Unknown tool: ${name}`);
           continue;
@@ -576,7 +616,7 @@ async function picks(req: Request, url: URL) {
       picks: visible,
       preferences: s.preferences ?? emptyPrefs(),
       assistant: assistantStatus(s),
-      profile: key ? viewerSummary(s) : undefined,
+      profile: key ? viewerSummary(s, assistantName(req, url)) : undefined,
     });
   }
   if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
@@ -584,7 +624,7 @@ async function picks(req: Request, url: URL) {
   if (body.action === 'reset_preferences') return json(await updatePreferences({ reset: true }));
   if (body.action === 'update_preferences') {
     if (!key) return json({ error: 'updating preferences needs the API key' }, 401);
-    return json(await updatePreferences(body as PrefsInput));
+    return json(await updatePreferences(body as PrefsInput, assistantName(req, url)));
   }
   if (body.action === 'dismiss' || body.action === 'watched') {
     let n = 0;
@@ -598,9 +638,9 @@ async function picks(req: Request, url: URL) {
     return json({ updated: n });
   }
   if (!key) return json({ error: 'adding picks needs the API key' }, 401);
-  if (body.action === 'watch_live') return json(await addLiveWatches((body as any).items || [body], url.searchParams.get('source') || 'API'));
+  if (body.action === 'watch_live') return json(await addLiveWatches((body as any).items || [body], url.searchParams.get('source') || assistantName(req, url)));
   const items = Array.isArray(body.items) ? body.items : [body];
-  return json(await addPicks(items, url.searchParams.get('source') || 'API'));
+  return json(await addPicks(items, url.searchParams.get('source') || assistantName(req, url)));
 }
 
 async function sync(req: Request) {

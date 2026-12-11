@@ -27,6 +27,12 @@ opens the remote any time. MyTube has to be open on the TV.
 **Save** on any video puts it in **Watch later** (first tile in Library). It's one list, kept on
 your MyTube server, so the TV and the phone show the same videos.
 
+## Picks from ChatGPT and Claude
+Both connect to the same MCP server, `https://<your-site>/api/mcp?key=<MYTUBE_API_KEY>`.
+For Claude, add `&as=claude` to that address so its picks and status show under its own name.
+Each assistant sees its own earlier picks (and how they went) plus the other's, so they don't
+send the same video twice. Settings shows when each one last sent picks.
+
 ## Limits of the official API
 YouTube does not give outside apps your personal recommendations, watch history or Watch Later
 (MyTube's Watch later is its own list, not YouTube's).

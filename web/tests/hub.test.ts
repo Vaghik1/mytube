@@ -353,6 +353,68 @@ describe('/api/remote ("Play on TV" from the phone)', () => {
   });
 });
 
+describe('Claude sends picks too', () => {
+  const claude = async (method: string, params?: unknown, extra = '&as=claude', headers: Record<string, string> = {}) => {
+    const res = await hub.POST(
+      new Request(`https://mytube.test/api/hub?r=mcp&key=${KEY}${extra}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      }),
+    );
+    return (await res.json()).result;
+  };
+  const claudeTool = (name: string, args: unknown, extra?: string, headers?: Record<string, string>) =>
+    claude('tools/call', { name, arguments: args }, extra, headers);
+  const status = async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ aud: 'client-123', expires_in: '3600' }), { status: 200 })));
+    const res = await hub.GET(new Request('https://mytube.test/api/hub?r=picks', { headers: { Authorization: 'Bearer ya29.tv' } }));
+    return (await res.json()).assistant;
+  };
+
+  it("Claude's picks are marked as Claude's and counted on their own", async () => {
+    await tool('recommend_videos', { items: [{ url: 'aaaaaaaaaaa' }] });
+    await claudeTool('recommend_videos', { items: [{ url: 'bbbbbbbbbbb' }, { url: 'ccccccccccc' }] });
+    const a = await status();
+    expect(Object.keys(a.by).sort()).toEqual(['ChatGPT', 'Claude']);
+    expect(a.by.Claude.lastPicksAdded).toBe(2);
+    expect(a.by.Claude.week.sent).toBe(2);
+    expect(a.by.ChatGPT.week.sent).toBe(1);
+    expect(a.week.sent).toBe(3); // all together
+    expect(a.lastPicksAdded).toBe(2); // the newest batch
+  });
+
+  it("each one sees its own picks, and the other's so it doesn't repeat them", async () => {
+    await tool('recommend_videos', { items: [{ url: 'aaaaaaaaaaa', title: 'From ChatGPT' }] });
+    await claudeTool('recommend_videos', { items: [{ url: 'bbbbbbbbbbb', title: 'From Claude' }] });
+    const mine = (await claudeTool('get_viewer_profile', {})).structuredContent;
+    expect(mine.your_previous_picks.map((p: { title: string }) => p.title)).toEqual(['From Claude']);
+    expect(mine.other_assistants_picks).toEqual([expect.objectContaining({ from: 'ChatGPT', title: 'From ChatGPT' })]);
+    const theirs = (await tool('get_viewer_profile', {})).structuredContent;
+    expect(theirs.your_previous_picks.map((p: { title: string }) => p.title)).toEqual(['From ChatGPT']);
+    // The same video from both: the second one is skipped.
+    const again = (await claudeTool('recommend_videos', { items: [{ url: 'aaaaaaaaaaa' }] })).structuredContent;
+    expect(again.added).toBe(0);
+  });
+
+  it("knows Claude's own connector without ?as=claude", async () => {
+    await claudeTool('get_viewer_profile', {}, '', { 'User-Agent': 'Claude-User (claude.ai)' });
+    expect((await status()).by.Claude.lastSeenAt).toBeTruthy();
+  });
+
+  it('keeps the check-ins ChatGPT made before Claude could send picks', async () => {
+    const { put } = await import('@vercel/blob');
+    await tool('get_viewer_profile', {});
+    const file = [...store.keys()].find((k) => k.endsWith('state.json'))!;
+    const st = JSON.parse(store.get(file)!);
+    delete st.assistants;
+    st.assistant = { lastSeenAt: '2026-12-01T10:00:00.000Z' };
+    await put(file, JSON.stringify(st), {} as never);
+    const a = await status();
+    expect(a.by.ChatGPT.lastSeenAt).toBe('2026-12-01T10:00:00.000Z');
+  });
+});
+
 describe('/api/remote (the phone as a remote for the TV)', () => {
   const signedIn = () =>
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ aud: 'client-123', expires_in: '3600' }), { status: 200 })));

@@ -186,7 +186,7 @@ export function Settings() {
 
       <YouTubeImport onDone={() => setProfile(buildProfile())} />
 
-      <h2 className="section-title">Set by ChatGPT</h2>
+      <h2 className="section-title">Set by {status?.names.join(' and ') || 'ChatGPT'}</h2>
       {status?.lines.map((line) => (
         <p key={line} className="muted assistant-status">
           {line}
@@ -211,9 +211,9 @@ export function Settings() {
             {label}: {(list as string[]).join(', ')}
           </p>
         ))}
-      {remote.hideShorts !== undefined && <p className="muted">Shorts: {remote.hideShorts ? 'hidden' : 'shown'} (ChatGPT's choice)</p>}
+      {remote.hideShorts !== undefined && <p className="muted">Shorts: {remote.hideShorts ? 'hidden' : 'shown'} (set by your assistant)</p>}
       {Object.values(remote).every((v) => !Array.isArray(v) || !v.length) && remote.hideShorts === undefined ? (
-        <p className="muted">Nothing yet. Ask ChatGPT, e.g. "add chess and physics to my MyTube interests".</p>
+        <p className="muted">Nothing yet. Ask {status?.names.join(' or ') || 'ChatGPT'}, e.g. "add chess and physics to my MyTube interests".</p>
       ) : (
         <div className="chips wrap">
           <button
@@ -225,7 +225,7 @@ export function Settings() {
               clearCache('fy.');
             }}
           >
-            Reset ChatGPT preferences
+            Reset {status?.names.join(' and ') || 'ChatGPT'} preferences
           </button>
         </div>
       )}
