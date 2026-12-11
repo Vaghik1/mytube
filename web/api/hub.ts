@@ -114,7 +114,8 @@ export function assistantStatus(s: State, now = Date.now()) {
   const by = Object.fromEntries(names.map((n) => [n, statusOf(all[n], s.picks.filter((p) => p.source === n), now)]));
   const latest = (k: 'lastSeenAt' | 'lastPicksAt') =>
     Object.values(all).reduce<string | undefined>((m, l) => (l[k] && (!m || l[k]! > m) ? l[k] : m), undefined);
-  const newestLog = Object.values(all).find((l) => l.lastPicksAt && l.lastPicksAt === latest('lastPicksAt'));
+  // Two batches in the same millisecond: the assistant that joined later wins the tie.
+  const newestLog = [...Object.values(all)].reverse().find((l) => l.lastPicksAt && l.lastPicksAt === latest('lastPicksAt'));
   const together = statusOf({ lastSeenAt: latest('lastSeenAt'), lastPicksAt: latest('lastPicksAt'), lastPicksAdded: newestLog?.lastPicksAdded }, s.picks, now);
   if (!together.lastSeenAt) delete together.lastSeenAt;
   return { ...together, by };
