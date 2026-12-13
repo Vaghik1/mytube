@@ -314,6 +314,17 @@ describe('update_viewer_preferences', () => {
     expect((await reset.json()).preferences.interests).toEqual([]);
   });
 
+  it('the TV and phone can take single items off and give the Shorts choice back, but never add', async () => {
+    await prefs({ add_interests: ['chess', 'physics'], add_disliked_topics: ['gossip'], hide_shorts: true });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ aud: 'client-123', expires_in: '3600' }))));
+    const tv = (body: object) =>
+      hub.POST(new Request('https://mytube.test/api/hub?r=picks', { method: 'POST', headers: { Authorization: 'Bearer ya29.tv' }, body: JSON.stringify(body) }));
+    const r = await (await tv({ action: 'remove_preferences', remove_interests: ['Chess'], add_interests: ['sneaky'], hide_shorts: null })).json();
+    expect(r.preferences.interests).toEqual(['physics']);
+    expect(r.preferences.dislikedTopics).toEqual(['gossip']);
+    expect(r.preferences.hideShorts).toBeUndefined();
+  });
+
   it('can also be updated over REST with the API key', async () => {
     const res = await hub.POST(
       new Request(`https://mytube.test/api/hub?r=picks&key=${KEY}`, {

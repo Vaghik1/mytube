@@ -35,7 +35,11 @@ Only the YouTube account that first opens that part of Settings sees the address
 `MYTUBE_OWNER_CHANNEL`, if set). **New address** makes a fresh one and the old one stops working.
 `MYTUBE_CLAUDE_KEY` in Vercel still works as an extra Claude key. Claude's picks and status show under its own name.
 Each assistant sees its own earlier picks (and how they went) plus the other's, so they don't
-send the same video twice. Settings shows when each one last sent picks.
+send the same video twice. Settings shows each one on its own card: when it last sent picks and this week's picks, watched,
+turned down and waiting. What they set (interests, favourite channels, hidden topics) shows as chips:
+press one to remove it, then press it again to confirm. Once Claude is sending picks, its connection
+part folds away behind **Manage connection**. Risky buttons (New address, Reset, Clear history, Sign out)
+ask first, and on the TV the remote lands on Cancel.
 
 ## How picks are chosen
 `docs/picking-playbook.md` is the method every assistant follows (it's sent with

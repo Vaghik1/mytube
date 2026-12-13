@@ -217,3 +217,56 @@ export async function resetAssistantPrefs(): Promise<RemotePrefs> {
   picksCache = null;
   return loadRemotePrefs();
 }
+
+/** Each assistant's status as numbers, for the cards in Settings (ChatGPT first). */
+export type AssistantSummary = {
+  name: string;
+  lastPicksAt?: string;
+  lastPicksAdded?: number;
+  week?: { sent: number; watched: number; dismissed: number; waiting: number };
+  /** Picks are coming in on time. */
+  ok: boolean;
+  warning?: string;
+};
+
+export function assistantSummaries(st: AssistantStatus | undefined, now = Date.now()): AssistantSummary[] {
+  if (!st) return [];
+  const names = Object.keys(st.by || {}).sort((a, b) => (a === 'ChatGPT' ? -1 : b === 'ChatGPT' ? 1 : a.localeCompare(b)));
+  const list = names.length ? names : ['ChatGPT'];
+  const many = list.length > 1;
+  return list.map((name) => {
+    const one = st.by?.[name] || st;
+    const { warning } = describeOne(name, one, now, many);
+    return { name, lastPicksAt: one.lastPicksAt, lastPicksAdded: one.lastPicksAdded, week: one.week, ok: !warning, warning };
+  });
+}
+
+/** The preference lists Settings shows, with the names the hub uses for them. */
+export const PREF_LIST_KEYS = {
+  interests: 'interests',
+  favoriteChannels: 'favorite_channels',
+  liveTopics: 'live_topics',
+  dislikedTopics: 'disliked_topics',
+  blockedChannels: 'blocked_channels',
+  blockedWords: 'blocked_words',
+} as const;
+export type PrefList = keyof typeof PREF_LIST_KEYS;
+
+/** Takes one item off a list the assistants set (e.g. one interest). */
+export async function removeAssistantPref(list: PrefList, item: string): Promise<RemotePrefs> {
+  const data = await hub('/api/picks', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'remove_preferences', [`remove_${PREF_LIST_KEYS[list]}`]: [item] }),
+  });
+  if (data.preferences) saveRemotePrefs(data.preferences);
+  picksCache = null;
+  return loadRemotePrefs();
+}
+
+/** Gives the Shorts choice back to you (the assistants' choice wins while it's set). */
+export async function clearAssistantShorts(): Promise<RemotePrefs> {
+  const data = await hub('/api/picks', { method: 'POST', body: JSON.stringify({ action: 'remove_preferences', hide_shorts: null }) });
+  if (data.preferences) saveRemotePrefs(data.preferences);
+  picksCache = null;
+  return loadRemotePrefs();
+}

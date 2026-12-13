@@ -124,41 +124,145 @@ describe('Login', () => {
 });
 
 describe('Settings', () => {
-  it('saves toggles', () => {
+  const toggle = (name: RegExp) => screen.getByRole('switch', { name });
+  const posts = (f: ReturnType<typeof mockYouTube>) =>
+    f.mock.calls
+      .filter(([, init]) => (init as RequestInit | undefined)?.method === 'POST')
+      .map(([, init]) => JSON.parse((init as RequestInit).body as string));
+
+  it('saves toggles, shown as on/off switches', () => {
     signIn();
     inRouter(<Settings />);
-    fireEvent.click(screen.getByText(/Hide Shorts: Off/));
+    expect(toggle(/Hide Shorts/).getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle(/Hide Shorts/));
     expect(loadSettings().hideShorts).toBe(true);
-    expect(screen.getByText(/Hide Shorts: On/)).toBeTruthy();
-    fireEvent.click(screen.getByText(/Autoplay next: Off/));
+    expect(toggle(/Hide Shorts/).getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(toggle(/Autoplay next/));
     expect(loadSettings().autoplayNext).toBe(true);
   });
 
-  it("shows what ChatGPT set and can reset it", async () => {
+  it('groups everything into titled cards', () => {
+    inRouter(<Settings />);
+    for (const title of ['Playback', 'Claude connection', 'Watch history', 'Account'])
+      expect(screen.getByRole('region', { name: title })).toBeTruthy();
+  });
+
+  it("shows what ChatGPT set as chips, and resets it only after you confirm", async () => {
     signIn();
     saveRemotePrefs({ interests: ['chess', 'physics'], dislikedTopics: ['celebrity gossip'], hideShorts: true });
-    const f = mockYouTube({}, { '/api/picks': () => ({ preferences: {} }) });
+    const f = mockYouTube({}, { '/api/picks': (init) => (init?.method === 'POST' ? { preferences: {} } : { preferences: loadRemotePrefs() }) });
     inRouter(<Settings />);
-    expect(screen.getByText('Interests: chess, physics')).toBeTruthy();
-    expect(screen.getByText('Hidden topics: celebrity gossip')).toBeTruthy();
-    expect(screen.getByText(/Shorts: hidden/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'chess' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'physics' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'celebrity gossip' })).toBeTruthy();
+    expect(screen.getByText(/Shorts: hidden by your assistant/)).toBeTruthy();
+    expect(toggle(/Hide Shorts/).getAttribute('aria-checked')).toBe('true');
+
     fireEvent.click(screen.getByText('Reset ChatGPT preferences'));
-    await waitFor(() => expect(screen.queryByText(/Interests:/)).toBeNull());
-    const post = f.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === 'POST')!;
-    expect(JSON.parse((post[1] as RequestInit).body as string).action).toBe('reset_preferences');
+    expect(posts(f)).toEqual([]); // asks first
+    expect(screen.getByText(/Clear everything ChatGPT set here/)).toBeTruthy();
+    fireEvent.click(screen.getByText('Reset preferences'));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'chess' })).toBeNull());
+    expect(posts(f)[0].action).toBe('reset_preferences');
     expect(loadRemotePrefs().interests).toEqual([]);
   });
 
-  it("shows when ChatGPT last sent picks, and warns when they stop coming", async () => {
+  it('removes one interest after a second press on its chip', async () => {
+    signIn();
+    saveRemotePrefs({ interests: ['chess', 'physics'] });
+    const f = mockYouTube({}, {
+      '/api/picks': (init) => (init?.method === 'POST' ? { preferences: { interests: ['physics'] } } : { preferences: loadRemotePrefs() }),
+    });
+    inRouter(<Settings />);
+    fireEvent.click(screen.getByRole('button', { name: 'chess' }));
+    expect(posts(f)).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove chess?' }));
+    await waitFor(() => expect(posts(f)).toEqual([{ action: 'remove_preferences', remove_interests: ['chess'] }]));
+    expect(screen.queryByRole('button', { name: /chess/ })).toBeNull();
+    await waitFor(() => expect(loadRemotePrefs().interests).toEqual(['physics']));
+  });
+
+  it('shows the first 12 chips of a long list, and the rest on request', () => {
+    saveRemotePrefs({ favoriteChannels: Array.from({ length: 20 }, (_, i) => `@channel${i}`) });
+    inRouter(<Settings />);
+    expect(screen.queryByRole('button', { name: '@channel15' })).toBeNull();
+    fireEvent.click(screen.getByText('Show all 20'));
+    expect(screen.getByRole('button', { name: '@channel15' })).toBeTruthy();
+  });
+
+  it('taking back the Shorts choice from the assistant clears it on the hub', async () => {
+    signIn();
+    saveRemotePrefs({ hideShorts: true });
+    const f = mockYouTube({}, { '/api/picks': (init) => (init?.method === 'POST' ? { preferences: {} } : { preferences: loadRemotePrefs() }) });
+    inRouter(<Settings />);
+    fireEvent.click(toggle(/Hide Shorts/));
+    await waitFor(() => expect(posts(f)).toEqual([{ action: 'remove_preferences', hide_shorts: null }]));
+    expect(loadSettings().hideShorts).toBe(false);
+    await waitFor(() => expect(toggle(/Hide Shorts/).getAttribute('aria-checked')).toBe('false'));
+  });
+
+  it("shows each assistant's picks as a card with this week's numbers, and warns when they stop coming", async () => {
     signIn();
     const at = new Date(Date.now() - 3 * 3600_000).toISOString();
     mockYouTube({}, {
       '/api/picks': () => ({ picks: [], preferences: {}, assistant: { lastSeenAt: at, lastPicksAt: at, lastPicksAdded: 5, week: { sent: 12, watched: 4, dismissed: 1, waiting: 7 } } }),
     });
     inRouter(<Settings />);
-    expect(await screen.findByText('ChatGPT last sent picks 3 hours ago (5 videos).')).toBeTruthy();
-    expect(screen.getByText('Last 7 days: 12 picks, 4 watched, 1 turned down, 7 not watched yet.')).toBeTruthy();
+    expect(await screen.findByText('Last picks 3 hours ago · 5 videos')).toBeTruthy();
+    const panel = screen.getByRole('group', { name: 'ChatGPT' });
+    expect(panel.textContent).toMatch(/12Picks/);
+    expect(panel.textContent).toMatch(/4Watched/);
+    expect(panel.textContent).toMatch(/1Turned down/);
+    expect(panel.textContent).toMatch(/7Waiting/);
+    expect(panel.textContent).toMatch(/Needs a look/);
     expect(screen.getByRole('alert').textContent).toMatch(/No new picks for over 2 hours/);
+  });
+
+  it('keeps the Claude connection folded away once Claude is sending picks', async () => {
+    signIn();
+    const at = new Date(Date.now() - 600_000).toISOString();
+    mockYouTube({}, {
+      '/api/picks': () => ({
+        picks: [],
+        preferences: {},
+        assistant: { by: { ChatGPT: { lastPicksAt: at }, Claude: { lastPicksAt: at, lastPicksAdded: 1 } } },
+        connectors: { claude: 'https://mytube.test/api/mcp?key=k1' },
+      }),
+    });
+    inRouter(<Settings />);
+    expect(await screen.findByText('Connected. Claude is sending picks.')).toBeTruthy();
+    expect(screen.queryByText('Copy address for Claude')).toBeNull();
+    fireEvent.click(screen.getByText('Manage connection'));
+    expect(await screen.findByText('Copy address for Claude')).toBeTruthy();
+  });
+
+  it('makes a new Claude address only after you confirm', async () => {
+    signIn();
+    const f = mockYouTube({}, {
+      '/api/picks': (init) =>
+        init?.method === 'POST' ? { connectors: { claude: 'https://mytube.test/api/mcp?key=k2' } } : { picks: [], preferences: {}, connectors: { claude: 'https://mytube.test/api/mcp?key=k1' } },
+    });
+    inRouter(<Settings />);
+    fireEvent.click(await screen.findByText('New address'));
+    expect(screen.getByText(/Claude is disconnected until you paste the new one/)).toBeTruthy();
+    fireEvent.click(screen.getByText('Cancel'));
+    expect(posts(f)).toEqual([]);
+    fireEvent.click(screen.getByText('New address'));
+    fireEvent.click(screen.getByText('Make new address'));
+    await waitFor(() => expect(posts(f)).toEqual([{ action: 'new_claude_address' }]));
+    expect(await screen.findByText(/New address made/)).toBeTruthy();
+  });
+
+  it('asks before signing out or resetting settings', () => {
+    inRouter(<Settings />);
+    fireEvent.click(screen.getByText('Sign out'));
+    expect(screen.getByText('Sign out of MyTube on this device?')).toBeTruthy();
+    fireEvent.click(screen.getByText('Cancel'));
+    expect(screen.queryByText('Sign out of MyTube on this device?')).toBeNull();
+    fireEvent.click(toggle(/Subtitles/));
+    fireEvent.click(screen.getByText('Reset settings'));
+    fireEvent.click(screen.getAllByText('Reset settings').at(-1)!);
+    expect(loadSettings().subtitles).toBe(false);
   });
 
   it('has no region / category settings any more', () => {
@@ -166,13 +270,15 @@ describe('Settings', () => {
     expect(screen.queryByText(/Region/)).toBeNull();
   });
 
-  it('shows what MyTube has learned and can clear it', () => {
+  it('shows what MyTube has learned and can clear it after you confirm', () => {
     for (const id of ['a', 'b', 'c'])
       recordWatch({ ...video({ id, channelId: 'chess', channelTitle: 'Chess Channel', title: 'Chess endgame' }), duration: 600 }, 500);
     inRouter(<Settings />);
-    expect(screen.getByText(/3 videos watched/)).toBeTruthy();
-    expect(screen.getByText(/Top channels: Chess Channel/)).toBeTruthy();
-    fireEvent.click(screen.getByText('Clear watch history (TV and phone)'));
-    expect(screen.getByText(/0 videos watched/)).toBeTruthy();
+    expect(screen.getByText('3 videos watched in MyTube')).toBeTruthy();
+    expect(screen.getByText('Chess Channel')).toBeTruthy();
+    fireEvent.click(screen.getByText('Clear watch history'));
+    expect(screen.getByText('3 videos watched in MyTube')).toBeTruthy();
+    fireEvent.click(screen.getByText('Clear history'));
+    expect(screen.getByText('0 videos watched in MyTube')).toBeTruthy();
   });
 });

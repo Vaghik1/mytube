@@ -834,6 +834,16 @@ async function picks(req: Request, url: URL) {
   if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
   const body = (await req.json().catch(() => ({}))) as { action?: string; id?: string; videoId?: string; items?: PickInput[] } & PickInput;
   if (body.action === 'reset_preferences') return json(await updatePreferences({ reset: true }));
+  // From Settings: take single items off the lists, or give the Shorts choice back. Never adds anything.
+  if (body.action === 'remove_preferences') {
+    const input: PrefsInput = {};
+    for (const name of Object.keys(KEYS)) {
+      const list = (body as Record<string, unknown>)[`remove_${name}`];
+      if (Array.isArray(list)) (input as Record<string, unknown>)[`remove_${name}`] = list.filter((x) => typeof x === 'string').slice(0, 50);
+    }
+    if ((body as { hide_shorts?: unknown }).hide_shorts === null) input.hide_shorts = null;
+    return json(await updatePreferences(input));
+  }
   if (body.action === 'new_claude_address') {
     if (!tv || !(await isOwner(req, s))) return json({ error: 'only the owner can do that' }, 403);
     return json({ connectors: { claude: await claudeConnector(s, url.origin, true) } });
