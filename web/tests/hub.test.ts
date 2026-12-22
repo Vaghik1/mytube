@@ -27,6 +27,7 @@ beforeEach(async () => {
   vi.stubEnv('BLOB_READ_WRITE_TOKEN', '');
   vi.stubEnv('BLOB_STORE_ID', 'store_1'); // new-style Vercel Blob connection (OIDC)
   vi.stubEnv('MYTUBE_CHECK_VIDEOS', 'off'); // no calls to YouTube and the vote/segment services in tests
+  vi.stubEnv('MYTUBE_ANSWER_WAIT_MS', '1'); // don't wait for a screen to answer
   vi.resetModules();
   hub = await import('../api/hub');
 });
@@ -824,6 +825,47 @@ describe('Claude sees and runs the TV and the phone', () => {
     const r = (await tool('control_player', { action: 'play', video: 'dQw4w9WgXcQ' })).structuredContent;
     expect(r).toMatchObject({ screen: 'tv', open_on_screen: false, tv_on: false });
     expect(r.note).toMatch(/2 minutes/);
+  });
+
+  const got = (ids: string[], d = '') =>
+    hub.POST(new Request(`https://mytube.test/api/hub?r=remote${d}`, { method: 'POST', headers: { Authorization: 'Bearer ya29.tv' }, body: JSON.stringify({ got: ids }) }));
+  const waitForCommand = () =>
+    vi.waitFor(async () => {
+      const { commands } = await tvChecks();
+      expect(commands).toHaveLength(1);
+      return commands[0] as { id: string; ack?: boolean };
+    });
+
+  it('knows the TV is on when it sits on Home with nothing playing', async () => {
+    device();
+    vi.stubEnv('MYTUBE_ANSWER_WAIT_MS', '3000');
+    const sent = tool('control_player', { action: 'play', video: 'dQw4w9WgXcQ' });
+    const cmd = await waitForCommand();
+    expect(cmd.ack).toBe(true);
+    await got([cmd.id]);
+    const r = (await sent).structuredContent;
+    expect(r).toMatchObject({ screen: 'tv', open_on_screen: true, tv_on: true });
+    expect(r.note).toMatch(/picked this up/);
+  });
+
+  it('a TV on the older app counts as on once it says what it plays', async () => {
+    device();
+    vi.stubEnv('MYTUBE_ANSWER_WAIT_MS', '3000');
+    const sent = tool('control_player', { action: 'play', video: 'dQw4w9WgXcQ' });
+    await waitForCommand();
+    await new Promise((r) => setTimeout(r, 5));
+    await tvSays({ videoId: 'dQw4w9WgXcQ', playing: true, pos: 0 });
+    expect((await sent).structuredContent.tv_on).toBe(true);
+  });
+
+  it("an answer from the phone, or to another command, doesn't mean the TV is on", async () => {
+    device();
+    vi.stubEnv('MYTUBE_ANSWER_WAIT_MS', '1500');
+    const sent = tool('control_player', { action: 'play', video: 'dQw4w9WgXcQ', screen: 'tv' });
+    const cmd = await waitForCommand();
+    await got([cmd.id], '&device=phone');
+    await got(['other']);
+    expect((await sent).structuredContent.tv_on).toBe(false);
   });
 
   it('plays, queues, pauses and seeks on the TV, which picks the commands up', async () => {

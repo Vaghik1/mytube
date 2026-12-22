@@ -100,6 +100,17 @@ describe('TV: the phone as a remote', () => {
     expect(st).toMatchObject({ playing: true, dur: 600 });
     stop();
   });
+
+  it('answers a command that asks for it, and only that one', async () => {
+    const id = `ack-${Date.now()}`;
+    commands = [
+      { id, type: 'pause', at: Date.now(), ack: true },
+      { id: `${id}-phone`, type: 'pause', at: Date.now() },
+    ];
+    const stop = listenForTvCommands(() => {}, 'tv');
+    await waitFor(() => expect(posts).toContainEqual({ path: '/api/remote', body: { got: [id] } }));
+    stop();
+  });
 });
 
 describe('TV: Watch later', () => {

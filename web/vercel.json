@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "api/hub.ts": {
+      "maxDuration": 30
+    }
+  },
   "redirects": [
     {
       "source": "/apk",

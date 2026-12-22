@@ -30,7 +30,7 @@ async function call(init: RequestInit = {}, screen: Screen = 'tv') {
 }
 
 export type RemoteType = 'open' | 'queue' | 'toggle' | 'play' | 'pause' | 'seek' | 'next' | 'hello';
-export type RemoteCommand = { id: string; type?: RemoteType; videoId?: string; start?: number; by?: number; at: number };
+export type RemoteCommand = { id: string; type?: RemoteType; videoId?: string; start?: number; by?: number; at: number; ack?: boolean };
 /** What the TV says it's playing. */
 export type TvStatus = {
   videoId?: string;
@@ -126,6 +126,9 @@ export function listenForTvCommands(onCommand: (c: RemoteCommand) => void, scree
           localStorage.setItem(DONE_KEY, JSON.stringify([...done, ...todo.map((c) => c.id)].slice(-DONE_KEEP)));
           lastCommandAt = Date.now();
           last = null; // the phone may be waiting to see what's on
+          // Claude is waiting to hear that this screen is there.
+          const got = todo.filter((c) => c.ack).map((c) => c.id);
+          if (got.length) call({ method: 'POST', body: JSON.stringify({ got }) }, screen).catch(() => {});
           for (const c of todo) if (!stopped) onCommand({ ...c, type: c.type || 'open' });
         }
       } catch {

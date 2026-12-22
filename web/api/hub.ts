@@ -900,7 +900,7 @@ async function sync(req: Request) {
 // Kept in their own tiny files so the TV's frequent checks stay cheap.
 export const REMOTE_TYPES = ['open', 'queue', 'toggle', 'play', 'pause', 'seek', 'next', 'hello'] as const;
 type RemoteType = (typeof REMOTE_TYPES)[number];
-type RemoteCommand = { id: string; type: RemoteType; videoId?: string; start?: number; by?: number; at: number };
+type RemoteCommand = { id: string; type: RemoteType; videoId?: string; start?: number; by?: number; at: number; ack?: boolean };
 /** What the TV is playing, as it last told us. */
 type TvStatus = { videoId?: string; title?: string; channelTitle?: string; playing?: boolean; pos?: number; dur?: number; queued?: number; at: number };
 export const REMOTE_TTL_MS = 2 * 60_000; // a video the TV hasn't picked up in 2 minutes is dropped
@@ -912,6 +912,10 @@ type Screen = 'tv' | 'phone';
 const SCREENS: Screen[] = ['tv', 'phone'];
 const REMOTE_PATH = (d: Screen = 'tv') => PATH().replace(/state\.json$/, d === 'tv' ? 'remote.json' : 'remote-phone.json');
 const TV_PATH = (d: Screen = 'tv') => PATH().replace(/state\.json$/, d === 'tv' ? 'remote-tv.json' : 'remote-phone-status.json');
+const ACK_PATH = (d: Screen = 'tv') => PATH().replace(/state\.json$/, d === 'tv' ? 'remote-ack.json' : 'remote-phone-ack.json');
+/** How long to wait for a screen to answer: a little over how often it checks for commands (6 s, 15 s). */
+const ANSWER_WAIT_MS: Record<Screen, number> = { tv: 10_000, phone: 18_000 };
+const ANSWER_CHECK_MS = 1000;
 const screenOf = (url: URL): Screen => (url.searchParams.get('device') === 'phone' ? 'phone' : 'tv');
 
 async function readJson<T>(path: string): Promise<T | null> {
@@ -943,11 +947,11 @@ async function readCommands(d: Screen = 'tv'): Promise<RemoteCommand[]> {
 }
 
 /** Leaves a command for the TV (from the phone or an assistant). */
-async function pushCommand(body: { type?: string; videoId?: string; start?: number; by?: number }, d: Screen = 'tv'): Promise<{ id: string } | { error: string }> {
+async function pushCommand(body: { type?: string; videoId?: string; start?: number; by?: number }, d: Screen = 'tv', ack = false): Promise<{ id: string; at: number } | { error: string }> {
   const now = Date.now();
   const type = (body.type || 'open') as RemoteType;
   if (!REMOTE_TYPES.includes(type)) return { error: 'unknown command' };
-  const cmd: RemoteCommand = { id: Math.random().toString(36).slice(2, 10), type, at: now };
+  const cmd: RemoteCommand = { id: Math.random().toString(36).slice(2, 10), type, at: now, ...(ack ? { ack } : {}) };
   if (type === 'open' || type === 'queue') {
     const videoId = videoIdFrom(body.videoId);
     if (!videoId) return { error: 'videoId needed' };
@@ -961,7 +965,7 @@ async function pushCommand(body: { type?: string; videoId?: string; start?: numb
   }
   const commands = [...(await readCommands(d)).filter((c) => fresh(c, now)), cmd].slice(-REMOTE_KEEP);
   await writeJson(REMOTE_PATH(d), { commands });
-  return { id: cmd.id };
+  return { id: cmd.id, at: now };
 }
 
 const clock = (sec: number) => {
@@ -1010,15 +1014,30 @@ export async function nowPlaying(now = Date.now()) {
   };
 }
 
+/**
+ * Waits for a screen to show it's there. A screen with nothing playing (e.g. on Home) reports nothing,
+ * so the only way to know that MyTube is open on it is that it picks the command up.
+ */
+async function answered(d: Screen, sent: { id: string; at: number }) {
+  const until = Date.now() + Number(process.env.MYTUBE_ANSWER_WAIT_MS || ANSWER_WAIT_MS[d]);
+  for (;;) {
+    const [ack, status] = await Promise.all([readJson<{ ids?: string[] }>(ACK_PATH(d)), readJson<TvStatus>(TV_PATH(d))]);
+    // A newer status counts too: a screen still running the app from before `ack` sends only that.
+    if (ack?.ids?.includes(sent.id) || (status && status.at > sent.at)) return true;
+    if (Date.now() + ANSWER_CHECK_MS > until) return false;
+    await new Promise((r) => setTimeout(r, ANSWER_CHECK_MS));
+  }
+}
+
 /** An assistant playing, queueing, pausing or seeking on the TV or the phone. */
 async function controlPlayer(args: { action?: string; video?: string; start_seconds?: number; seconds?: number; screen?: string }, fixed?: Screen) {
   const type = TV_ACTIONS[String(args.action || '')];
   if (!type) throw new Error(`action must be one of: ${Object.keys(TV_ACTIONS).join(', ')}`);
   const now = await nowPlaying();
   const screen: Screen = fixed ?? (args.screen === 'tv' || args.screen === 'phone' ? args.screen : now.watching_on ?? 'tv');
-  const sent = await pushCommand({ type, videoId: args.video, start: args.start_seconds, by: args.seconds }, screen);
+  const sent = await pushCommand({ type, videoId: args.video, start: args.start_seconds, by: args.seconds }, screen, !now[screen]);
   if ('error' in sent) throw new Error(sent.error === 'videoId needed' ? 'video (a YouTube link or id) is needed' : sent.error === 'by needed' ? 'seconds (e.g. 30 or -10) is needed' : sent.error);
-  const on = !!now[screen];
+  const on = !!now[screen] || (await answered(screen, sent));
   const name = screen === 'tv' ? 'the TV' : 'the phone';
   return {
     sent: true,
@@ -1027,8 +1046,10 @@ async function controlPlayer(args: { action?: string; video?: string; start_seco
     open_on_screen: on,
     tv_on: screen === 'tv' ? on : undefined,
     note: on
-      ? `${name[0].toUpperCase()}${name.slice(1)} picks this up within a few seconds.`
-      : `MyTube doesn't seem to be open on ${name}. It will act on this if it's opened within ` +
+      ? now[screen]
+        ? `${name[0].toUpperCase()}${name.slice(1)} picks this up within a few seconds.`
+        : `MyTube is open on ${name} and picked this up.`
+      : `MyTube on ${name} hasn't answered yet: it's probably closed, but may just be slow. It will act on this if it's open within ` +
         (type === 'open' || type === 'queue' ? '2 minutes.' : '30 seconds.'),
   };
 }
@@ -1039,8 +1060,13 @@ async function remote(req: Request, url: URL) {
   const now = Date.now();
   if (req.method === 'POST') {
     const body = (await req.json().catch(() => ({}))) as {
-      type?: string; videoId?: string; start?: number; by?: number; status?: Partial<TvStatus>;
+      type?: string; videoId?: string; start?: number; by?: number; status?: Partial<TvStatus>; got?: unknown;
     };
+    if (Array.isArray(body.got)) {
+      // The screen saying it picked these commands up.
+      await writeJson(ACK_PATH(d), { ids: body.got.slice(0, REMOTE_KEEP).map((x) => String(x).slice(0, 20)), at: now });
+      return json({ ok: true });
+    }
     if (body.status && typeof body.status === 'object') {
       // The TV saying what it's playing.
       const st = body.status;

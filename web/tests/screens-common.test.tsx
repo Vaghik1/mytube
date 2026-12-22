@@ -231,7 +231,7 @@ describe('Settings', () => {
     });
     inRouter(<Settings />);
     expect(await screen.findByText('Connected. Claude is sending picks.')).toBeTruthy();
-    expect(screen.queryByText('Copy address for Claude')).toBeNull();
+    await waitFor(() => expect(screen.queryByText('Copy address for Claude')).toBeNull()); // folds just after
     fireEvent.click(screen.getByText('Manage connection'));
     expect(await screen.findByText('Copy address for Claude')).toBeTruthy();
   });
