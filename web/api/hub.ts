@@ -715,7 +715,7 @@ const TOOLS = [
     name: 'control_player',
     title: 'Turn on the TV; play, queue, pause or seek on the TV or phone',
     description:
-      "Controls MyTube on the viewer's TV or phone. Only use it when the viewer asks you to. Actions: wake (turn on the TV and open MyTube; with video, also play it), play (start a video now; needs video, optional start_seconds), queue (add a video to play next; needs video), pause, resume, toggle, seek (jump by seconds, e.g. 30 or -10), next (skip to the next video). video is a YouTube link or id. screen: 'tv', 'phone', or 'auto' (default: the screen they're watching on, else the TV); use 'tv' when they say \"on the TV\". To find something to play, search the web for the best YouTube video first.",
+      "Controls MyTube on the viewer's TV or phone. Only use it when the viewer asks you to. Actions: play (start a video now; on the TV this also turns the TV on if it's off, so don't call wake first; needs video, optional start_seconds), queue (add a video to play next; needs video), pause, resume, toggle, seek (jump by seconds, e.g. 30 or -10), next (skip to the next video), wake (only turn on the TV and open MyTube). video is a YouTube link or id. screen: 'tv', 'phone', or 'auto' (default: the screen they're watching on, else the TV); use 'tv' when they say \"on the TV\". To find something to play, search the web for the best YouTube video first.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -763,7 +763,7 @@ async function mcp(req: Request, url: URL) {
             ],
           },
           instructions:
-            "MyTube is the viewer's personal YouTube app (TV and phone). MyTube can only afford a few YouTube searches a day, so YOU are its discovery engine. On each run: (1) call get_viewer_profile and follow its how_to_pick playbook; (2) search the web for specific, recent, high-quality, genuinely interesting YouTube videos across the viewer's interests, rotating through different interests each run; (3) check every candidate with check_videos and drop the weak ones; (4) call recommend_videos with 5-10 picks (a short, specific reason each), never resending anything already watched or suggested (another assistant may send picks too: other_assistants_picks lists them). Your previous picks show how much of each was watched and whether it was liked: send more like the ones that landed. Your picks are merged with the viewer's subscriptions (about one in three videos). For live events the viewer cares about (major tournaments, premieres), call watch_channel_live with the official broadcaster's channel. With update_viewer_preferences: keep interests as short search phrases of 1-4 words (e.g. 'queen's gambit', 'james webb telescope', never sentences), and for each interest add its 2-3 best YouTube channels as favourite channels, because MyTube follows favourite channels' uploads at almost no cost. Quality over quantity. When the viewer talks to you about what they're watching (on the TV or the phone), call get_now_playing; when they ask you to put something on, pause or skip, use control_player (action wake turns on a TV that's off).",
+            "MyTube is the viewer's personal YouTube app (TV and phone). MyTube can only afford a few YouTube searches a day, so YOU are its discovery engine. On each run: (1) call get_viewer_profile and follow its how_to_pick playbook; (2) search the web for specific, recent, high-quality, genuinely interesting YouTube videos across the viewer's interests, rotating through different interests each run; (3) check every candidate with check_videos and drop the weak ones; (4) call recommend_videos with 5-10 picks (a short, specific reason each), never resending anything already watched or suggested (another assistant may send picks too: other_assistants_picks lists them). Your previous picks show how much of each was watched and whether it was liked: send more like the ones that landed. Your picks are merged with the viewer's subscriptions (about one in three videos). For live events the viewer cares about (major tournaments, premieres), call watch_channel_live with the official broadcaster's channel. With update_viewer_preferences: keep interests as short search phrases of 1-4 words (e.g. 'queen's gambit', 'james webb telescope', never sentences), and for each interest add its 2-3 best YouTube channels as favourite channels, because MyTube follows favourite channels' uploads at almost no cost. Quality over quantity. When the viewer talks to you about what they're watching (on the TV or the phone), call get_now_playing; when they ask you to put something on, pause or skip, use control_player (play also turns on a TV that's off).",
         });
       } else if (method === 'ping') reply({});
       else if (method === 'tools/list') reply({ tools: TOOLS });
@@ -1051,10 +1051,12 @@ async function setWake(req: Request, on: boolean) {
   return json({ ok: true, address: `${wakeRelay()}/${topic}` });
 }
 
-async function wakeTv(args: { video?: string; start_seconds?: number }) {
-  const topic = (await readJson<{ topic?: string }>(WAKE_PATH()))?.topic;
+const wakeTopic = async () => (await readJson<{ topic?: string }>(WAKE_PATH()))?.topic;
+
+/** Turns on the TV (harmless if it's on) and, with a video, plays it. Used by `wake` and by `play` on the TV. */
+async function wakeTv(args: { action?: string; video?: string; start_seconds?: number }, topic?: string) {
   if (!topic) throw new Error('Turning on the TV is not set up: on the TV, open MyTube, Settings, and turn on "Let Claude turn on this TV" (update the app first if it is not there).');
-  const sent = await pushCommand({ type: args.video ? 'open' : 'hello', videoId: args.video, start: args.start_seconds }, 'tv', true);
+  const sent = await pushCommand({ type: args.action === 'wake' && !args.video ? 'hello' : 'open', videoId: args.video, start: args.start_seconds }, 'tv', true);
   if ('error' in sent) throw new Error('video must be a YouTube link or id');
   const token = process.env.MYTUBE_WAKE_TOKEN;
   const res = await fetch(`${wakeRelay()}/${topic}`, {
@@ -1063,27 +1065,35 @@ async function wakeTv(args: { video?: string; start_seconds?: number }) {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     signal: AbortSignal.timeout(5000),
   }).catch(() => null);
-  if (!res?.ok) throw new Error(`Couldn't reach the TV's wake service (${res ? `HTTP ${res.status}` : 'no answer'}). Try again in a minute.`);
-  const on = await answered('tv', sent, WAKE_WAIT_MS);
+  // Playing still works without the wake signal when MyTube is already open.
+  if (!res?.ok && args.action === 'wake') throw new Error(`Couldn't reach the TV's wake service (${res ? `HTTP ${res.status}` : 'no answer'}). Try again in a minute.`);
+  const on = await answered('tv', sent, res?.ok ? WAKE_WAIT_MS : ANSWER_WAIT_MS.tv);
   return {
     sent: true,
-    action: 'wake',
+    action: args.action,
     screen: 'tv',
     open_on_screen: on,
     tv_on: on,
     note: on
       ? 'MyTube is open on the TV.'
-      : "The wake signal was sent, but MyTube on the TV hasn't answered yet. It may still be starting, or the TV may be unplugged, off Wi-Fi, or not allowing MyTube to open by itself.",
+      : !res?.ok
+        ? `MyTube on the TV hasn't answered, and the signal to turn the TV on couldn't be sent (${res ? `HTTP ${res.status}` : 'no answer'}). Try again in a minute.`
+        : "The wake signal was sent, but MyTube on the TV hasn't answered yet. It may still be starting, or the TV may be unplugged, off Wi-Fi, or not allowing MyTube to open by itself.",
   };
 }
 
 /** An assistant playing, queueing, pausing or seeking on the TV or the phone. */
 async function controlPlayer(args: { action?: string; video?: string; start_seconds?: number; seconds?: number; screen?: string }, fixed?: Screen) {
-  if (args.action === 'wake') return wakeTv(args);
+  if (args.action === 'wake') return wakeTv(args, await wakeTopic());
   const type = TV_ACTIONS[String(args.action || '')];
   if (!type) throw new Error(`action must be one of: wake, ${Object.keys(TV_ACTIONS).join(', ')}`);
   const now = await nowPlaying();
   const screen: Screen = fixed ?? (args.screen === 'tv' || args.screen === 'phone' ? args.screen : now.watching_on ?? 'tv');
+  if (type === 'open' && screen === 'tv') {
+    // The TV may be off (even if it said what it played a few minutes ago), so turn it on too.
+    const topic = await wakeTopic();
+    if (topic) return wakeTv(args, topic);
+  }
   const sent = await pushCommand({ type, videoId: args.video, start: args.start_seconds, by: args.seconds }, screen, !now[screen]);
   if ('error' in sent) throw new Error(sent.error === 'videoId needed' ? 'video (a YouTube link or id) is needed' : sent.error === 'by needed' ? 'seconds (e.g. 30 or -10) is needed' : sent.error);
   const on = !!now[screen] || (await answered(screen, sent));

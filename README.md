@@ -62,7 +62,7 @@ commands every 15 seconds while MyTube is open on it.
 ## Turn on the TV from Claude
 On the TV, open Settings in MyTube and turn on **Let Claude turn on this TV**, then allow "Display over
 other apps" so MyTube can open by itself. After that, "turn on the TV" in Claude uses `control_player`
-with the action `wake` (add a video and it plays). While the TV sleeps, `WakeService.java` keeps one
+with the action `wake`. Asking Claude to play something on the TV turns it on too, in one step. While the TV sleeps, `WakeService.java` keeps one
 connection open to a random private topic on ntfy.sh; only the word "wake" is ever sent there. The stick
 must keep its power and Wi-Fi in standby, and the TV itself turns on through HDMI-CEC. Turning the switch
 off and on makes a new topic. `MYTUBE_WAKE_RELAY` and `MYTUBE_WAKE_TOKEN` in Vercel switch to another

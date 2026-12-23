@@ -931,6 +931,35 @@ describe('turning on the TV from Claude', () => {
     expect(await commands()).toMatchObject([{ type: 'open', videoId: 'dQw4w9WgXcQ', ack: true }]);
   });
 
+  it('playing on the TV turns it on too, even if it said what it played a moment ago', async () => {
+    signIn();
+    await post({ wake: 'on' });
+    await post({ status: { videoId: 'aaaaaaaaaaa', playing: false, pos: 5 } });
+    await new Promise((r) => setTimeout(r, 5));
+    const r = (await tool('control_player', { action: 'play', video: 'dQw4w9WgXcQ', start_seconds: 30 })).structuredContent;
+    expect(relay).toHaveBeenCalledTimes(1);
+    expect(r).toMatchObject({ action: 'play', screen: 'tv', tv_on: false });
+    expect(await commands()).toMatchObject([{ type: 'open', videoId: 'dQw4w9WgXcQ', start: 30, ack: true }]);
+  });
+
+  it('only playing turns it on: pausing, or playing on the phone, does not', async () => {
+    signIn();
+    await post({ wake: 'on' });
+    await tool('control_player', { action: 'pause', screen: 'tv' });
+    await tool('control_player', { action: 'play', video: 'dQw4w9WgXcQ', screen: 'phone' });
+    expect(relay).not.toHaveBeenCalled();
+  });
+
+  it('still plays when the relay is down', async () => {
+    signIn('UC-owner', 503);
+    await post({ wake: 'on' });
+    const res = await tool('control_player', { action: 'play', video: 'dQw4w9WgXcQ' });
+    expect(res.isError).toBe(false);
+    expect(res.structuredContent.note).toMatch(/503/);
+    expect(await commands()).toHaveLength(1);
+    expect((await tool('control_player', { action: 'play' })).isError).toBe(true);
+  });
+
   it('knows the TV came on when MyTube answers', async () => {
     signIn();
     await post({ wake: 'on' });
