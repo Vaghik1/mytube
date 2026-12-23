@@ -20,6 +20,7 @@ import { clearHistoryEverywhere, syncSoon } from '../historySync';
 import { importTakeoutFile } from '../ytImport';
 import { canSelfUpdate, checkForUpdate, installUpdate, installedVersion, useUpdate } from '../update';
 import { timeAgo } from '../util';
+import { canWake, turnWakeOff, turnWakeOn, wakeCanOpen, wakeOn } from '../wake';
 
 // ── Small building blocks ──────────────────────────────────────
 
@@ -261,6 +262,61 @@ function AppUpdates() {
           </button>
         )}
       </div>
+    </Card>
+  );
+}
+
+/** TV only: let Claude turn this TV on. */
+function TurnOnFromClaude() {
+  const [on, setOn] = useState(wakeOn);
+  const [canOpen, setCanOpen] = useState(wakeCanOpen);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  // Back from Android's permission screen: see whether it was allowed.
+  useEffect(() => {
+    const look = () => document.visibilityState === 'visible' && setCanOpen(wakeCanOpen());
+    document.addEventListener('visibilitychange', look);
+    return () => document.removeEventListener('visibilitychange', look);
+  }, []);
+  if (!canWake()) return null;
+  const change = async () => {
+    if (busy) return;
+    const next = !on;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await (next ? turnWakeOn() : turnWakeOff());
+      setOn(next);
+    } catch (e) {
+      setOn(next && wakeOn());
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card title="Turn on from Claude" icon="link" sub='Say "turn on the TV" in Claude'>
+      <Toggle
+        label="Let Claude turn on this TV"
+        hint="MyTube keeps a small connection open (through ntfy.sh) while the TV sleeps"
+        on={on}
+        onChange={change}
+      />
+      {on && !canOpen && (
+        <>
+          <p className="assistant-warning">To open by itself, MyTube needs "Display over other apps" in Android's settings.</p>
+          <div className="settings-actions">
+            <button className="btn focusable" onClick={() => android?.askWakePermission?.()}>
+              Open Android settings
+            </button>
+          </div>
+        </>
+      )}
+      {error && (
+        <p className="assistant-warning" role="alert">
+          That didn't work: {error}
+        </p>
+      )}
     </Card>
   );
 }
@@ -529,6 +585,8 @@ export function Settings() {
       </Card>
 
       <ConnectClaude connected={claudeConnected} />
+
+      <TurnOnFromClaude />
 
       <Card title="Watch history" icon="history" sub={`${profile.watches} ${profile.watches === 1 ? 'video' : 'videos'} watched in MyTube`}>
         {profile.watches < 3 ? (

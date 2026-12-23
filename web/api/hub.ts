@@ -10,6 +10,8 @@
 //   MYTUBE_CLAUDE_KEY       optional: a second secret, for Claude (its picks are then marked as Claude's)
 //   BLOB_STORE_ID           added automatically when you connect a Blob store (uses Vercel OIDC sign-in);
 //                           an older-style BLOB_READ_WRITE_TOKEN also works
+//   MYTUBE_WAKE_RELAY       optional: another ntfy server for turning on the TV (default https://ntfy.sh)
+//   MYTUBE_WAKE_TOKEN       optional: an access token for that ntfy server
 //   GOOGLE_CLIENT_ID        already set; used to check the TV app's sign-in token
 //
 // All routes are rewritten to this single file in vercel.json.
@@ -711,15 +713,15 @@ const TOOLS = [
   },
   {
     name: 'control_player',
-    title: 'Play, queue, pause or seek on the TV or phone',
+    title: 'Turn on the TV; play, queue, pause or seek on the TV or phone',
     description:
-      "Controls MyTube on the viewer's TV or phone. Only use it when the viewer asks you to. Actions: play (start a video now; needs video, optional start_seconds), queue (add a video to play next; needs video), pause, resume, toggle, seek (jump by seconds, e.g. 30 or -10), next (skip to the next video). video is a YouTube link or id. screen: 'tv', 'phone', or 'auto' (default: the screen they're watching on, else the TV); use 'tv' when they say \"on the TV\". To find something to play, search the web for the best YouTube video first.",
+      "Controls MyTube on the viewer's TV or phone. Only use it when the viewer asks you to. Actions: wake (turn on the TV and open MyTube; with video, also play it), play (start a video now; needs video, optional start_seconds), queue (add a video to play next; needs video), pause, resume, toggle, seek (jump by seconds, e.g. 30 or -10), next (skip to the next video). video is a YouTube link or id. screen: 'tv', 'phone', or 'auto' (default: the screen they're watching on, else the TV); use 'tv' when they say \"on the TV\". To find something to play, search the web for the best YouTube video first.",
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: Object.keys(TV_ACTIONS) },
-        video: { type: 'string', description: 'YouTube link or video id (for play and queue)' },
-        start_seconds: { type: 'integer', minimum: 0, description: 'Where to start (for play)' },
+        action: { type: 'string', enum: ['wake', ...Object.keys(TV_ACTIONS)] },
+        video: { type: 'string', description: 'YouTube link or video id (for play and queue, optional for wake)' },
+        start_seconds: { type: 'integer', minimum: 0, description: 'Where to start (for play and wake)' },
         seconds: { type: 'integer', description: 'How far to jump, negative to go back (for seek)' },
         screen: { type: 'string', enum: ['auto', 'tv', 'phone'] },
       },
@@ -761,7 +763,7 @@ async function mcp(req: Request, url: URL) {
             ],
           },
           instructions:
-            "MyTube is the viewer's personal YouTube app (TV and phone). MyTube can only afford a few YouTube searches a day, so YOU are its discovery engine. On each run: (1) call get_viewer_profile and follow its how_to_pick playbook; (2) search the web for specific, recent, high-quality, genuinely interesting YouTube videos across the viewer's interests, rotating through different interests each run; (3) check every candidate with check_videos and drop the weak ones; (4) call recommend_videos with 5-10 picks (a short, specific reason each), never resending anything already watched or suggested (another assistant may send picks too: other_assistants_picks lists them). Your previous picks show how much of each was watched and whether it was liked: send more like the ones that landed. Your picks are merged with the viewer's subscriptions (about one in three videos). For live events the viewer cares about (major tournaments, premieres), call watch_channel_live with the official broadcaster's channel. With update_viewer_preferences: keep interests as short search phrases of 1-4 words (e.g. 'queen's gambit', 'james webb telescope', never sentences), and for each interest add its 2-3 best YouTube channels as favourite channels, because MyTube follows favourite channels' uploads at almost no cost. Quality over quantity. When the viewer talks to you about what they're watching (on the TV or the phone), call get_now_playing; when they ask you to put something on, pause or skip, use control_player.",
+            "MyTube is the viewer's personal YouTube app (TV and phone). MyTube can only afford a few YouTube searches a day, so YOU are its discovery engine. On each run: (1) call get_viewer_profile and follow its how_to_pick playbook; (2) search the web for specific, recent, high-quality, genuinely interesting YouTube videos across the viewer's interests, rotating through different interests each run; (3) check every candidate with check_videos and drop the weak ones; (4) call recommend_videos with 5-10 picks (a short, specific reason each), never resending anything already watched or suggested (another assistant may send picks too: other_assistants_picks lists them). Your previous picks show how much of each was watched and whether it was liked: send more like the ones that landed. Your picks are merged with the viewer's subscriptions (about one in three videos). For live events the viewer cares about (major tournaments, premieres), call watch_channel_live with the official broadcaster's channel. With update_viewer_preferences: keep interests as short search phrases of 1-4 words (e.g. 'queen's gambit', 'james webb telescope', never sentences), and for each interest add its 2-3 best YouTube channels as favourite channels, because MyTube follows favourite channels' uploads at almost no cost. Quality over quantity. When the viewer talks to you about what they're watching (on the TV or the phone), call get_now_playing; when they ask you to put something on, pause or skip, use control_player (action wake turns on a TV that's off).",
         });
       } else if (method === 'ping') reply({});
       else if (method === 'tools/list') reply({ tools: TOOLS });
@@ -1018,8 +1020,8 @@ export async function nowPlaying(now = Date.now()) {
  * Waits for a screen to show it's there. A screen with nothing playing (e.g. on Home) reports nothing,
  * so the only way to know that MyTube is open on it is that it picks the command up.
  */
-async function answered(d: Screen, sent: { id: string; at: number }) {
-  const until = Date.now() + Number(process.env.MYTUBE_ANSWER_WAIT_MS || ANSWER_WAIT_MS[d]);
+async function answered(d: Screen, sent: { id: string; at: number }, wait = ANSWER_WAIT_MS[d]) {
+  const until = Date.now() + Number(process.env.MYTUBE_ANSWER_WAIT_MS || wait);
   for (;;) {
     const [ack, status] = await Promise.all([readJson<{ ids?: string[] }>(ACK_PATH(d)), readJson<TvStatus>(TV_PATH(d))]);
     // A newer status counts too: a screen still running the app from before `ack` sends only that.
@@ -1029,10 +1031,57 @@ async function answered(d: Screen, sent: { id: string; at: number }) {
   }
 }
 
+// ── Turning on the TV ──
+// The TV app listens on a private ntfy topic while the TV sleeps. Only the word "wake" goes through
+// it: what to play waits here, like any other command. The random topic name is what keeps it private.
+const WAKE_PATH = () => PATH().replace(/state\.json$/, 'remote-wake.json');
+/** A sleeping TV has to start MyTube first (this function may run for 30 s). */
+const WAKE_WAIT_MS = 20_000;
+const wakeRelay = () => (process.env.MYTUBE_WAKE_RELAY || 'https://ntfy.sh').replace(/\/+$/, '');
+
+/** The TV turning this on (gets the address to listen on) or off. Only for MyTube's owner. */
+async function setWake(req: Request, on: boolean) {
+  if (!(await isOwner(req, await load()))) return json({ error: 'Only the account that set up MyTube can change this' }, 403);
+  if (!on) {
+    await writeJson(WAKE_PATH(), {});
+    return json({ ok: true });
+  }
+  const topic = `mytube-${randomBytes(24).toString('hex')}`;
+  await writeJson(WAKE_PATH(), { topic });
+  return json({ ok: true, address: `${wakeRelay()}/${topic}` });
+}
+
+async function wakeTv(args: { video?: string; start_seconds?: number }) {
+  const topic = (await readJson<{ topic?: string }>(WAKE_PATH()))?.topic;
+  if (!topic) throw new Error('Turning on the TV is not set up: on the TV, open MyTube, Settings, and turn on "Let Claude turn on this TV" (update the app first if it is not there).');
+  const sent = await pushCommand({ type: args.video ? 'open' : 'hello', videoId: args.video, start: args.start_seconds }, 'tv', true);
+  if ('error' in sent) throw new Error('video must be a YouTube link or id');
+  const token = process.env.MYTUBE_WAKE_TOKEN;
+  const res = await fetch(`${wakeRelay()}/${topic}`, {
+    method: 'POST',
+    body: 'wake',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    signal: AbortSignal.timeout(5000),
+  }).catch(() => null);
+  if (!res?.ok) throw new Error(`Couldn't reach the TV's wake service (${res ? `HTTP ${res.status}` : 'no answer'}). Try again in a minute.`);
+  const on = await answered('tv', sent, WAKE_WAIT_MS);
+  return {
+    sent: true,
+    action: 'wake',
+    screen: 'tv',
+    open_on_screen: on,
+    tv_on: on,
+    note: on
+      ? 'MyTube is open on the TV.'
+      : "The wake signal was sent, but MyTube on the TV hasn't answered yet. It may still be starting, or the TV may be unplugged, off Wi-Fi, or not allowing MyTube to open by itself.",
+  };
+}
+
 /** An assistant playing, queueing, pausing or seeking on the TV or the phone. */
 async function controlPlayer(args: { action?: string; video?: string; start_seconds?: number; seconds?: number; screen?: string }, fixed?: Screen) {
+  if (args.action === 'wake') return wakeTv(args);
   const type = TV_ACTIONS[String(args.action || '')];
-  if (!type) throw new Error(`action must be one of: ${Object.keys(TV_ACTIONS).join(', ')}`);
+  if (!type) throw new Error(`action must be one of: wake, ${Object.keys(TV_ACTIONS).join(', ')}`);
   const now = await nowPlaying();
   const screen: Screen = fixed ?? (args.screen === 'tv' || args.screen === 'phone' ? args.screen : now.watching_on ?? 'tv');
   const sent = await pushCommand({ type, videoId: args.video, start: args.start_seconds, by: args.seconds }, screen, !now[screen]);
@@ -1060,8 +1109,9 @@ async function remote(req: Request, url: URL) {
   const now = Date.now();
   if (req.method === 'POST') {
     const body = (await req.json().catch(() => ({}))) as {
-      type?: string; videoId?: string; start?: number; by?: number; status?: Partial<TvStatus>; got?: unknown;
+      type?: string; videoId?: string; start?: number; by?: number; status?: Partial<TvStatus>; got?: unknown; wake?: unknown;
     };
+    if (body.wake === 'on' || body.wake === 'off') return await setWake(req, body.wake === 'on');
     if (Array.isArray(body.got)) {
       // The screen saying it picked these commands up.
       await writeJson(ACK_PATH(d), { ids: body.got.slice(0, REMOTE_KEEP).map((x) => String(x).slice(0, 20)), at: now });

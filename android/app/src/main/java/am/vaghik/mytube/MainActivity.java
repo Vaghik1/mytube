@@ -43,6 +43,8 @@ import android.widget.FrameLayout;
  * so changes you deploy there show up on the TV without reinstalling this app.
  */
 public class MainActivity extends Activity {
+    /** Set when WakeService opens MyTube: the screen should turn on. */
+    static final String EXTRA_WAKE = "wake";
     private FrameLayout root;
     private WebView web;
     private View customView;
@@ -61,6 +63,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        turnScreenOnIfAsked(getIntent());
+        WakeService.startIfEnabled(this);
         appUrl = getString(R.string.app_url);
 
         root = new FrameLayout(this);
@@ -140,6 +144,17 @@ public class MainActivity extends Activity {
 
         if (savedInstanceState != null) web.restoreState(savedInstanceState);
         else web.loadUrl(appUrl);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        turnScreenOnIfAsked(intent);
+    }
+
+    private void turnScreenOnIfAsked(Intent intent) {
+        if (intent == null || !intent.getBooleanExtra(EXTRA_WAKE, false)) return;
+        if (Build.VERSION.SDK_INT >= 27) setTurnScreenOn(true);
     }
 
     private void hideCustomView() {
@@ -299,6 +314,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        if (Build.VERSION.SDK_INT >= 27) setTurnScreenOn(false);
         web.onPause();
     }
 
@@ -457,6 +473,39 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void installUpdate(String url) {
             runOnUiThread(() -> startUpdate(url));
+        }
+
+        /** The address this TV listens on so Claude can turn it on ("" = off). */
+        @JavascriptInterface
+        public String wakeAddress() {
+            return WakeService.address(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void setWakeAddress(String address) {
+            if (!address.isEmpty() && !address.startsWith("https://")) return;
+            runOnUiThread(() -> WakeService.setAddress(MainActivity.this, address));
+        }
+
+        @JavascriptInterface
+        public boolean wakeCanOpen() {
+            return WakeService.canOpen(MainActivity.this);
+        }
+
+        /** Opens Android's "Display over other apps" screen, so MyTube may open when the TV turns on. */
+        @JavascriptInterface
+        public void askWakePermission() {
+            runOnUiThread(() -> {
+                Uri me = Uri.parse("package:" + getPackageName());
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, me));
+                } catch (ActivityNotFoundException e) {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, me));
+                    } catch (ActivityNotFoundException ignored) {
+                    }
+                }
+            });
         }
 
         @JavascriptInterface

@@ -894,6 +894,76 @@ describe('Claude sees and runs the TV and the phone', () => {
   });
 });
 
+describe('turning on the TV from Claude', () => {
+  let relay: ReturnType<typeof vi.fn>;
+  const signIn = (channel = 'UC-owner', status = 200) => {
+    relay = vi.fn(async () => new Response('{}', { status }));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (u: string, init?: RequestInit) => {
+        if (String(u).startsWith('https://ntfy.sh/')) return relay(String(u), init);
+        if (String(u).includes('youtube/v3/channels')) return new Response(JSON.stringify({ items: [{ id: channel }] }));
+        return new Response(JSON.stringify({ aud: 'client-123', expires_in: '3600' }));
+      }),
+    );
+  };
+  const post = (body: unknown, token = 'ya29.tv') =>
+    hub.POST(new Request('https://mytube.test/api/hub?r=remote', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(body) }));
+  const commands = async () =>
+    (await (await hub.GET(new Request('https://mytube.test/api/hub?r=remote', { headers: { Authorization: 'Bearer ya29.tv' } }))).json()).commands;
+
+  it('says how to set it up when the TV is not listening', async () => {
+    signIn();
+    const r = await tool('control_player', { action: 'wake' });
+    expect(r.isError).toBe(true);
+    expect(r.content[0].text).toMatch(/Let Claude turn on this TV/);
+    expect(relay).not.toHaveBeenCalled();
+  });
+
+  it('sends only "wake" to the address the TV listens on, and leaves the video for MyTube', async () => {
+    signIn();
+    const { address } = await (await post({ wake: 'on' })).json();
+    expect(address).toMatch(/^https:\/\/ntfy\.sh\/mytube-[0-9a-f]{48}$/);
+    const r = (await tool('control_player', { action: 'wake', video: 'dQw4w9WgXcQ' })).structuredContent;
+    expect(r).toMatchObject({ sent: true, screen: 'tv', tv_on: false });
+    expect(relay).toHaveBeenCalledTimes(1);
+    expect(relay.mock.calls[0]).toMatchObject([address, { method: 'POST', body: 'wake' }]);
+    expect(await commands()).toMatchObject([{ type: 'open', videoId: 'dQw4w9WgXcQ', ack: true }]);
+  });
+
+  it('knows the TV came on when MyTube answers', async () => {
+    signIn();
+    await post({ wake: 'on' });
+    vi.stubEnv('MYTUBE_ANSWER_WAIT_MS', '3000');
+    const sent = tool('control_player', { action: 'wake' });
+    const id = await vi.waitFor(async () => {
+      const [c] = await commands();
+      expect(c.type).toBe('hello');
+      return c.id as string;
+    });
+    await post({ got: [id] });
+    expect((await sent).structuredContent.tv_on).toBe(true);
+  });
+
+  it('reports a relay that refuses, instead of saying it was sent', async () => {
+    signIn('UC-owner', 429);
+    await post({ wake: 'on' });
+    const r = await tool('control_player', { action: 'wake' });
+    expect(r.isError).toBe(true);
+    expect(r.content[0].text).toMatch(/429/);
+  });
+
+  it('can be turned off, and only the owner can change it', async () => {
+    signIn();
+    await post({ wake: 'on' });
+    signIn('UC-someone-else');
+    expect((await post({ wake: 'off' }, 'ya29.other')).status).toBe(403);
+    signIn();
+    expect((await post({ wake: 'off' })).status).toBe(200);
+    expect((await tool('control_player', { action: 'wake' })).isError).toBe(true);
+  });
+});
+
 describe('checking videos before sending them', () => {
   // Fake YouTube oEmbed, Return YouTube Dislike, SponsorBlock and DeArrow.
   const services = (missing: string[] = []) =>

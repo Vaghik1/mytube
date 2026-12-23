@@ -2,7 +2,7 @@ name: Build Android TV app
 
 on:
   push:
-    branches: [main]
+    branches: ["**"] # other branches only check that it builds
     paths: ['android/**', '.github/workflows/android.yml']
   workflow_dispatch:
 
@@ -30,6 +30,7 @@ jobs:
       - run: cp android/app/build/outputs/apk/release/app-release.apk mytube.apk
 
       - name: Publish release
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}

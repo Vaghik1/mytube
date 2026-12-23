@@ -210,6 +210,11 @@ export type Bridge = {
   isTv?(): boolean;
   /** Newer apps: download this APK and ask Android to install it (progress via window.__mytubeUpdate). */
   installUpdate?(url: string): void;
+  /** Newer TV apps: where the TV listens so Claude can turn it on ('' = off). */
+  wakeAddress?(): string;
+  setWakeAddress?(address: string): void;
+  wakeCanOpen?(): boolean;
+  askWakePermission?(): void;
 };
 export const android: Bridge | undefined = (window as any).MyTubeAndroid;
 const hasTouch = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);

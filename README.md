@@ -59,6 +59,15 @@ Each screen says what it's playing when the video, play/pause or position jumps 
 5 minutes while playing; the minute in between is worked out. The phone checks for Claude's
 commands every 15 seconds while MyTube is open on it.
 
+## Turn on the TV from Claude
+On the TV, open Settings in MyTube and turn on **Let Claude turn on this TV**, then allow "Display over
+other apps" so MyTube can open by itself. After that, "turn on the TV" in Claude uses `control_player`
+with the action `wake` (add a video and it plays). While the TV sleeps, `WakeService.java` keeps one
+connection open to a random private topic on ntfy.sh; only the word "wake" is ever sent there. The stick
+must keep its power and Wi-Fi in standby, and the TV itself turns on through HDMI-CEC. Turning the switch
+off and on makes a new topic. `MYTUBE_WAKE_RELAY` and `MYTUBE_WAKE_TOKEN` in Vercel switch to another
+ntfy server.
+
 ## Limits of the official API
 YouTube does not give outside apps your personal recommendations, watch history or Watch Later
 (MyTube's Watch later is its own list, not YouTube's).
